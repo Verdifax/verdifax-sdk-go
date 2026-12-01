@@ -484,7 +484,7 @@ While a stop whose scope refuses sign-offs stands, `SignOff` returns a `*SignOff
 
 The owner's third setting, `AccountSettingVerdifaxStop` (`verdifax-stop`), blocks Verdifax's own stop while `blocked`; `SetAccountSetting` signs it as `setting.verdifax_stop`, and `GetAccountStop` reports it beside the stops standing and the runs in progress now. The server accepts a stop, and this setting, only while its round 64 release setting is on; lifting a stop always works.
 
-The fourth setting, `AccountSettingOwnerReads` (`owner-reads`), decides whether the owner key reads the account's records. While it is `allowed`, the owner key opens the record, receipts and reports of every run of the account; it is `blocked` until the owner allows it, and the change is signed as `setting.owner_reads` and sealed as the others are.
+The fourth setting, `AccountSettingOwnerReads` (`owner-reads`), decides whether the owner key reads the account's records. While it is `allowed`, the owner key opens the record, receipts and reports of every run of the account, and the attestation receipts of every key of the account; it is `blocked` until the owner allows it, and the change is signed as `setting.owner_reads` and sealed as the others are.
 
 ### Member key tool allowlist
 
