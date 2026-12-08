@@ -1,13 +1,16 @@
 package verdifax
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // ── Higher-level convenience wrappers ───────────────────────────
@@ -66,13 +69,13 @@ type AttestRequest struct {
 // you've already built the canonical request shape.
 func (c *Client) Attest(ctx context.Context, req *AttestRequest) (*ExecuteResponse, error) {
 	if req == nil {
-		return nil, fmt.Errorf("verdifax: AttestRequest is required")
+		return nil, invalidf("verdifax: AttestRequest is required")
 	}
 	if len(req.Payload) > 0 && req.PayloadText != "" {
-		return nil, fmt.Errorf("verdifax: Attest accepts Payload OR PayloadText, not both")
+		return nil, invalidf("verdifax: Attest accepts Payload OR PayloadText, not both")
 	}
 	if len(req.Payload) == 0 && req.PayloadText == "" {
-		return nil, fmt.Errorf("verdifax: Attest needs Payload or PayloadText")
+		return nil, invalidf("verdifax: Attest needs Payload or PayloadText")
 	}
 	if err := ValidateHex64(req.ProgramID, "program_id"); err != nil {
 		return nil, err
@@ -122,15 +125,54 @@ type ListRunsParams struct {
 
 // ListRuns fetches a page of runs scoped to the authenticated key.
 // Returns a slice of summary records (without full ManifestJSON)
-// plus the total count for pagination.
+// plus the total count for pagination. An answer with no total gives 0;
+// ListRunsPage tells that apart.
 func (c *Client) ListRuns(ctx context.Context, params *ListRunsParams) ([]RunSummary, int64, error) {
 	return c.listRunsAt(ctx, "/runs", params)
 }
 
+// ListRunsPage fetches the same page as ListRuns, and returns it as the
+// server sent it: Total is nil when the answer carries no total, as the
+// Python, Node and R SDKs give none. The server always sends a total,
+// so for a real answer Total holds what ListRuns returns.
+func (c *Client) ListRunsPage(ctx context.Context, params *ListRunsParams) (*RunsPage, error) {
+	return c.listRunsPageAt(ctx, "/runs", params)
+}
+
+// RunsPage is one page of runs from ListRunsPage, SearchRunsPage or
+// ListAccountRunsPage.
+type RunsPage struct {
+	// Runs are the summary records of this page.
+	Runs []RunSummary
+
+	// Total counts every match, not just this page. It is nil when the
+	// answer carries no total.
+	Total *int64
+}
+
+// totalOrZero is Total, or 0 when the answer carried none, as ListRuns,
+// SearchRuns and ListAccountRuns return it.
+func (p *RunsPage) totalOrZero() int64 {
+	if p.Total == nil {
+		return 0
+	}
+	return *p.Total
+}
+
 // listRunsAt fetches a page of runs from path, /runs or /account/runs.
 func (c *Client) listRunsAt(ctx context.Context, path string, params *ListRunsParams) ([]RunSummary, int64, error) {
+	page, pageErr := c.listRunsPageAt(ctx, path, params)
+	if pageErr != nil {
+		return nil, 0, pageErr
+	}
+	return page.Runs, page.totalOrZero(), nil
+}
+
+// listRunsPageAt fetches a page of runs from path, /runs or
+// /account/runs, with its total as sent.
+func (c *Client) listRunsPageAt(ctx context.Context, path string, params *ListRunsParams) (*RunsPage, error) {
 	if err := c.requireAPIKey(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	q := url.Values{}
 	if params != nil {
@@ -150,12 +192,12 @@ func (c *Client) listRunsAt(ctx context.Context, path string, params *ListRunsPa
 	var out struct {
 		OK    bool         `json:"ok"`
 		Runs  []RunSummary `json:"runs"`
-		Total int64        `json:"total"`
+		Total *int64       `json:"total"`
 	}
 	if err := c.doRequest(ctx, "GET", path, nil, &out); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	return out.Runs, out.Total, nil
+	return &RunsPage{Runs: out.Runs, Total: out.Total}, nil
 }
 
 // RunSummary is the lightweight projection used in /runs and
@@ -180,6 +222,12 @@ type RunSummary struct {
 }
 
 // ── Sealed-artifact retrieval ──────────────────────────────────
+//
+// Every getter below, and GetAttestationGapReceipt, GetCESAuditRecord
+// and GetRunReport, decodes numbers as float64 except an integer above
+// 2^53 in magnitude, which a float64 would round: that one comes back as
+// a json.Number with its exact digits, so json.Marshal of the map writes
+// the receipt as sealed and its hash still matches.
 
 // GetAllowToken returns the sealed PEPG AllowToken for an admitted
 // run. Returns *NotFoundError when the run was denied or had no
@@ -220,14 +268,79 @@ func (c *Client) getRunArtifact(ctx context.Context, runID int64, suffix string)
 		return nil, err
 	}
 	if runID <= 0 {
-		return nil, fmt.Errorf("verdifax: runID must be > 0")
+		return nil, invalidf("verdifax: runID must be > 0")
 	}
-	out := map[string]any{}
+	raw := rawResponse{}
 	path := fmt.Sprintf("/runs/%d/%s", runID, suffix)
-	if err := c.doRequest(ctx, "GET", path, nil, &out); err != nil {
+	if err := c.doRequest(ctx, "GET", path, nil, &raw); err != nil {
 		return nil, err
 	}
+	out, decodeErr := decodeExactJSON(raw.Body)
+	if decodeErr != nil {
+		return nil, fmt.Errorf("verdifax: decode response body: %w (body=%q)", decodeErr, raw.Body)
+	}
 	return out, nil
+}
+
+// maxExactFloatInteger is 2^53, the largest magnitude below which a
+// float64 holds every integer exactly.
+const maxExactFloatInteger = 1 << 53
+
+// decodeExactJSON decodes a JSON object into map[string]any the way
+// encoding/json does, numbers as float64, except an integer a float64
+// cannot hold exactly (magnitude above 2^53), which stays a json.Number
+// with its exact digits. json.Marshal of the result then writes every
+// sealed integer as the server sent it, so a saved receipt still hashes.
+func decodeExactJSON(body []byte) (map[string]any, error) {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	out := map[string]any{}
+	if decodeErr := decoder.Decode(&out); decodeErr != nil {
+		return nil, decodeErr
+	}
+	if decoder.More() {
+		return nil, errors.New("invalid character after top-level value")
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	for key, value := range out {
+		out[key] = exactNumbers(value)
+	}
+	return out, nil
+}
+
+// exactNumbers turns each json.Number in value back into a float64 when
+// the float64 holds it exactly, keeping json.Number only for an integer
+// above 2^53 in magnitude (or a number a float64 cannot hold at all).
+func exactNumbers(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		for key, item := range typed {
+			typed[key] = exactNumbers(item)
+		}
+		return typed
+	case []any:
+		for index, item := range typed {
+			typed[index] = exactNumbers(item)
+		}
+		return typed
+	case json.Number:
+		text := string(typed)
+		if !strings.ContainsAny(text, ".eE") {
+			whole, intErr := strconv.ParseInt(text, 10, 64)
+			if intErr != nil || whole > maxExactFloatInteger || whole < -maxExactFloatInteger {
+				return typed
+			}
+			return float64(whole)
+		}
+		number, floatErr := typed.Float64()
+		if floatErr != nil {
+			return typed
+		}
+		return number
+	}
+	return value
 }
 
 // ── Audit PDF ───────────────────────────────────────────────────
@@ -284,7 +397,7 @@ type reportAnswerBody struct {
 // with a 422 *APIError. The text is used for this one report and kept nowhere.
 func (c *Client) DownloadAuditPDFWithAnswer(ctx context.Context, runID int64, format PDFFormat, aiOutputText string, w io.Writer) error {
 	if aiOutputText == "" {
-		return errors.New("verdifax: aiOutputText is required")
+		return invalid("verdifax: aiOutputText is required")
 	}
 	return c.DownloadAuditPDFWithOptions(ctx, runID, format, AuditPDFOptions{AiOutputText: aiOutputText}, w)
 }
@@ -296,7 +409,7 @@ func (c *Client) DownloadAuditPDFWithOptions(ctx context.Context, runID int64, f
 		return err
 	}
 	if runID <= 0 {
-		return fmt.Errorf("verdifax: runID must be > 0")
+		return invalidf("verdifax: runID must be > 0")
 	}
 	return c.writeReportPDF(ctx, fmt.Sprintf("/runs/%d/report.pdf", runID), format, opts, w)
 }
@@ -312,8 +425,8 @@ func (c *Client) DownloadPublicAuditPDF(ctx context.Context, token string, forma
 // DownloadPublicAuditPDFWithOptions is DownloadPublicAuditPDF with every
 // option of DownloadAuditPDFWithOptions. No API key needed.
 func (c *Client) DownloadPublicAuditPDFWithOptions(ctx context.Context, token string, format PDFFormat, opts AuditPDFOptions, w io.Writer) error {
-	if token == "" {
-		return errors.New("verdifax: token is required")
+	if err := checkShareToken(token); err != nil {
+		return err
 	}
 	return c.writeReportPDF(ctx, "/public/runs/"+url.PathEscape(token)+"/report.pdf", format, opts, w)
 }
@@ -339,6 +452,9 @@ func (c *Client) writeReportPDF(ctx context.Context, path string, format PDFForm
 
 // writeRawBody sends a request and writes the undecoded response body to w.
 func (c *Client) writeRawBody(ctx context.Context, method, path string, body any, w io.Writer) error {
+	if w == nil {
+		return invalid("verdifax: a writer is required")
+	}
 	var raw rawResponse
 	if err := c.doRequest(ctx, method, path, body, &raw); err != nil {
 		return err
@@ -357,7 +473,7 @@ func (c *Client) ListDeletionReceipts(ctx context.Context, runID int64) ([]Delet
 		return nil, err
 	}
 	if runID <= 0 {
-		return nil, fmt.Errorf("verdifax: runID must be > 0")
+		return nil, invalidf("verdifax: runID must be > 0")
 	}
 	var out struct {
 		OK       bool              `json:"ok"`
@@ -388,25 +504,28 @@ func (c *Client) AdminErase(ctx context.Context, req *AdminEraseRequest) (*Delet
 		return nil, err
 	}
 	if req == nil {
-		return nil, fmt.Errorf("verdifax: AdminEraseRequest is required")
+		return nil, invalidf("verdifax: AdminEraseRequest is required")
 	}
 	if err := ValidateHex64(req.CiphertextHash, "ciphertext_hash"); err != nil {
 		return nil, err
 	}
 	if req.RunID <= 0 {
-		return nil, fmt.Errorf("verdifax: RunID must be > 0")
+		return nil, invalidf("verdifax: RunID must be > 0")
 	}
 	if req.FieldPath == "" {
-		return nil, fmt.Errorf("verdifax: FieldPath is required")
+		return nil, invalidf("verdifax: FieldPath is required")
 	}
 	var out struct {
-		OK      bool            `json:"ok"`
-		Receipt DeletionReceipt `json:"deletion_receipt"`
+		OK      bool             `json:"ok"`
+		Receipt *DeletionReceipt `json:"deletion_receipt"`
 	}
 	if err := c.doRequest(ctx, "POST", "/admin/erase", req, &out); err != nil {
 		return nil, err
 	}
-	return &out.Receipt, nil
+	if out.Receipt == nil {
+		return nil, errors.New("verdifax: the erase answer has no deletion_receipt")
+	}
+	return out.Receipt, nil
 }
 
 // ── DCAE stateless verification ────────────────────────────────
@@ -416,7 +535,7 @@ func (c *Client) AdminErase(ctx context.Context, req *AdminEraseRequest) (*Delet
 // the endpoint is anonymous so any third party can use it.
 func (c *Client) DCAEVerify(ctx context.Context, bundle *DCAEProofBundle) (*DCAEVerdict, error) {
 	if bundle == nil {
-		return nil, fmt.Errorf("verdifax: DCAEProofBundle is required")
+		return nil, invalidf("verdifax: DCAEProofBundle is required")
 	}
 	out := &DCAEVerdict{}
 	if err := c.doRequest(ctx, "POST", "/dcae/verify", bundle, out); err != nil {
@@ -458,10 +577,10 @@ func (c *Client) AdminCreateKey(ctx context.Context, name string, opts ...AdminC
 		return nil, err
 	}
 	if name == "" {
-		return nil, fmt.Errorf("verdifax: name is required for AdminCreateKey")
+		return nil, invalidf("verdifax: name is required for AdminCreateKey")
 	}
 	if len(opts) > 1 {
-		return nil, errors.New("verdifax: AdminCreateKey takes at most one AdminCreateKeyOptions")
+		return nil, invalid("verdifax: AdminCreateKey takes at most one AdminCreateKeyOptions")
 	}
 	body := struct {
 		Name      string `json:"name"`
@@ -469,7 +588,7 @@ func (c *Client) AdminCreateKey(ctx context.Context, name string, opts ...AdminC
 	}{Name: name}
 	if len(opts) == 1 {
 		if opts[0].AccountID < 0 {
-			return nil, errors.New("verdifax: AccountID cannot be negative")
+			return nil, invalid("verdifax: AccountID cannot be negative")
 		}
 		body.AccountID = opts[0].AccountID
 	}
@@ -513,7 +632,7 @@ func (c *Client) AdminRevokeKey(ctx context.Context, keyID int64) error {
 		return err
 	}
 	if keyID <= 0 {
-		return fmt.Errorf("verdifax: keyID must be > 0")
+		return invalidf("verdifax: keyID must be > 0")
 	}
 	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/admin/keys/%d", keyID), nil, nil)
 }

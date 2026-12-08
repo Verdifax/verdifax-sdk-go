@@ -344,10 +344,10 @@ func stopScope(signoffs, webhooks string) (StopScope, error) {
 		scope.Webhooks = StopWebhooksContinue
 	}
 	if scope.Signoffs != StopSignoffsAccept && scope.Signoffs != StopSignoffsRefuse {
-		return scope, fmt.Errorf("verdifax: signoffs must be %q or %q (got %q)", StopSignoffsAccept, StopSignoffsRefuse, signoffs)
+		return scope, invalidf("verdifax: signoffs must be %q or %q (got %q)", StopSignoffsAccept, StopSignoffsRefuse, signoffs)
 	}
 	if scope.Webhooks != StopWebhooksContinue && scope.Webhooks != StopWebhooksPause {
-		return scope, fmt.Errorf("verdifax: webhooks must be %q or %q (got %q)", StopWebhooksContinue, StopWebhooksPause, webhooks)
+		return scope, invalidf("verdifax: webhooks must be %q or %q (got %q)", StopWebhooksContinue, StopWebhooksPause, webhooks)
 	}
 	return scope, nil
 }
@@ -355,7 +355,7 @@ func stopScope(signoffs, webhooks string) (StopScope, error) {
 // reasonSHA256 checks a stop reason and returns its hash, empty for none.
 func reasonSHA256(reason string) (string, error) {
 	if len(reason) > maxStopReasonBytes || !utf8.ValidString(reason) {
-		return "", fmt.Errorf("verdifax: reason must be UTF-8 text of at most %d bytes", maxStopReasonBytes)
+		return "", invalidf("verdifax: reason must be UTF-8 text of at most %d bytes", maxStopReasonBytes)
 	}
 	if reason == "" {
 		return "", nil
@@ -372,7 +372,7 @@ func reasonSHA256(reason string) (string, error) {
 // names one and no scope. It makes no request.
 func AccountStopSubject(action string, keyID int64, signoffs, webhooks string, liftsSequence int64, reason string) (string, error) {
 	if keyID <= 0 {
-		return "", errors.New("verdifax: keyID must be > 0")
+		return "", invalid("verdifax: keyID must be > 0")
 	}
 	hash, reasonErr := reasonSHA256(reason)
 	if reasonErr != nil {
@@ -382,7 +382,7 @@ func AccountStopSubject(action string, keyID int64, signoffs, webhooks string, l
 	switch action {
 	case StopActionStop:
 		if liftsSequence != 0 {
-			return "", errors.New("verdifax: a stop names no place to lift")
+			return "", invalid("verdifax: a stop names no place to lift")
 		}
 		scope, scopeErr := stopScope(signoffs, webhooks)
 		if scopeErr != nil {
@@ -391,14 +391,14 @@ func AccountStopSubject(action string, keyID int64, signoffs, webhooks string, l
 		parts = append(parts, "signoffs="+scope.Signoffs, "webhooks="+scope.Webhooks)
 	case StopActionResume:
 		if signoffs != "" || webhooks != "" {
-			return "", errors.New("verdifax: a resume names no scope")
+			return "", invalid("verdifax: a resume names no scope")
 		}
 		if liftsSequence <= 0 {
-			return "", errors.New("verdifax: a resume names the feed place of the stop it lifts, > 0")
+			return "", invalid("verdifax: a resume names the feed place of the stop it lifts, > 0")
 		}
 		parts = append(parts, "lifts="+strconv.FormatInt(liftsSequence, 10))
 	default:
-		return "", fmt.Errorf("verdifax: action must be %q or %q (got %q)", StopActionStop, StopActionResume, action)
+		return "", invalidf("verdifax: action must be %q or %q (got %q)", StopActionStop, StopActionResume, action)
 	}
 	return strings.Join(append(parts, "reason_sha256="+hash), " "), nil
 }
@@ -407,7 +407,7 @@ func AccountStopSubject(action string, keyID int64, signoffs, webhooks string, l
 // owner key ListAccountKeys shows.
 func (c *Client) ownerKeyID(ctx context.Context, keyID int64) (int64, error) {
 	if keyID < 0 {
-		return 0, errors.New("verdifax: KeyID must be > 0")
+		return 0, invalid("verdifax: KeyID must be > 0")
 	}
 	if keyID > 0 {
 		return keyID, nil
@@ -474,7 +474,7 @@ func (c *Client) StopAccount(ctx context.Context, opts *StopAccountOptions) (*Ac
 		opts = &StopAccountOptions{}
 	}
 	if opts.KeyID < 0 {
-		return nil, errors.New("verdifax: KeyID must be > 0")
+		return nil, invalid("verdifax: KeyID must be > 0")
 	}
 	scope, scopeErr := stopScope(opts.Signoffs, opts.Webhooks)
 	if scopeErr != nil {
@@ -538,7 +538,7 @@ func (c *Client) ResumeAccount(ctx context.Context, opts *ResumeAccountOptions) 
 		opts = &ResumeAccountOptions{}
 	}
 	if opts.LiftsSequence < 0 || opts.KeyID < 0 {
-		return nil, errors.New("verdifax: LiftsSequence and KeyID must be > 0 when given")
+		return nil, invalid("verdifax: LiftsSequence and KeyID must be > 0 when given")
 	}
 	hash, reasonErr := reasonSHA256(opts.Reason)
 	if reasonErr != nil {
@@ -615,7 +615,7 @@ func (c *Client) AdminStopAccount(ctx context.Context, accountID int64, opts *Ad
 		return nil, keyErr
 	}
 	if accountID <= 0 {
-		return nil, errors.New("verdifax: accountID must be > 0")
+		return nil, invalid("verdifax: accountID must be > 0")
 	}
 	if opts == nil {
 		opts = &AdminStopAccountOptions{}
@@ -648,13 +648,13 @@ func (c *Client) AdminResumeAccount(ctx context.Context, accountID int64, opts *
 		return nil, keyErr
 	}
 	if accountID <= 0 {
-		return nil, errors.New("verdifax: accountID must be > 0")
+		return nil, invalid("verdifax: accountID must be > 0")
 	}
 	if opts == nil {
 		opts = &AdminResumeAccountOptions{}
 	}
 	if opts.LiftsSequence < 0 {
-		return nil, errors.New("verdifax: LiftsSequence must be > 0")
+		return nil, invalid("verdifax: LiftsSequence must be > 0")
 	}
 	hash, reasonErr := reasonSHA256(opts.Reason)
 	if reasonErr != nil {

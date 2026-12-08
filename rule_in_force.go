@@ -240,14 +240,15 @@ func decodeJSON(data []byte, out any) error {
 func RuleInForce(document []byte, policyHistory []byte) ([]RuleInForceDecision, error) {
 	var doc map[string]any
 	if decodeErr := decodeJSON(document, &doc); decodeErr != nil || doc == nil {
-		return nil, errors.New("verdifax: document must be a record bundle or a receipt answer, as JSON")
+		return nil, invalid("verdifax: document must be a record bundle or a receipt answer, as JSON")
 	}
 	given := policyHistory != nil
 	var changes []map[string]any
 	if given {
 		var items []any
-		if decodeErr := decodeJSON(policyHistory, &items); decodeErr != nil {
-			return nil, errors.New("verdifax: policyHistory must be a JSON list, as GetPolicyHistory returns it")
+		// JSON null decodes to no list at all, which is not a history.
+		if decodeErr := decodeJSON(policyHistory, &items); decodeErr != nil || items == nil {
+			return nil, invalid("verdifax: policyHistory must be a JSON list, as GetPolicyHistory returns it")
 		}
 		for _, item := range items {
 			if m := objectOf(item); m != nil && textOf(m["format"]) == historyActivationForm {
@@ -277,7 +278,7 @@ func RuleInForce(document []byte, policyHistory []byte) ([]RuleInForceDecision, 
 			}
 		}
 	} else {
-		return nil, errors.New("verdifax: document must be a record bundle (with an epa section) or a receipt answer (with a receipt_context)")
+		return nil, invalid("verdifax: document must be a record bundle (with an epa section) or a receipt answer (with a receipt_context)")
 	}
 	for i := range out {
 		for _, change := range changes {

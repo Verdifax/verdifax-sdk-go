@@ -95,7 +95,7 @@ func (c *Client) GetAttestation(ctx context.Context, attestationID int64) (map[s
 		return nil, keyErr
 	}
 	if attestationID <= 0 {
-		return nil, errors.New("verdifax: attestationID must be > 0")
+		return nil, invalid("verdifax: attestationID must be > 0")
 	}
 	out := map[string]any{}
 	path := fmt.Sprintf("/attestations/%d", attestationID)
@@ -124,7 +124,10 @@ func (c *Client) GetRunReport(ctx context.Context, runID int64) (map[string]any,
 	if reportErr != nil {
 		return nil, reportErr
 	}
-	report, _ := out["report"].(map[string]any)
+	report, isObject := out["report"].(map[string]any)
+	if !isObject {
+		return nil, errors.New("verdifax: the report answer has no report object")
+	}
 	return report, nil
 }
 
@@ -137,7 +140,7 @@ func (c *Client) GetRunArtifacts(ctx context.Context, runID int64) ([]byte, erro
 		return nil, keyErr
 	}
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	return c.getRawBody(ctx, fmt.Sprintf("/runs/%d/artifacts", runID))
 }
@@ -146,7 +149,7 @@ func (c *Client) GetRunArtifacts(ctx context.Context, runID int64) ([]byte, erro
 // by run id, as the exact JSON bytes the server sent. No auth required.
 func (c *Client) GetPublicBundle(ctx context.Context, runID int64) ([]byte, error) {
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	return c.getRawBody(ctx, fmt.Sprintf("/runs/%d/bundle.json", runID))
 }
@@ -154,8 +157,8 @@ func (c *Client) GetPublicBundle(ctx context.Context, runID int64) ([]byte, erro
 // GetPublicBundleByToken returns the public audit bundle a share token
 // points to, as the exact JSON bytes the server sent. No auth required.
 func (c *Client) GetPublicBundleByToken(ctx context.Context, token string) ([]byte, error) {
-	if token == "" {
-		return nil, errors.New("verdifax: token is required")
+	if err := checkShareToken(token); err != nil {
+		return nil, err
 	}
 	return c.getRawBody(ctx, "/public/runs/"+url.PathEscape(token)+"/bundle.json")
 }
@@ -165,8 +168,8 @@ func (c *Client) GetPublicBundleByToken(ctx context.Context, token string) ([]by
 // exact JSON bytes the server sent: the same document the key holder reads
 // from the run's receipt route. No auth required.
 func (c *Client) GetPublicReceiptByToken(ctx context.Context, token string) ([]byte, error) {
-	if token == "" {
-		return nil, errors.New("verdifax: token is required")
+	if err := checkShareToken(token); err != nil {
+		return nil, err
 	}
 	return c.getRawBody(ctx, "/public/runs/"+url.PathEscape(token)+"/receipt.json")
 }
@@ -230,7 +233,7 @@ type PublicSignOffAnswer struct {
 // (public before share tokens) by its number. No auth required.
 func (c *Client) GetPublicSignOff(ctx context.Context, runID int64) (*PublicSignOffAnswer, error) {
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	var out PublicSignOffAnswer
 	if err := c.doRequest(ctx, "GET", fmt.Sprintf("/runs/%d/signoff.json", runID), nil, &out); err != nil {
@@ -243,8 +246,8 @@ func (c *Client) GetPublicSignOff(ctx context.Context, runID int64) (*PublicSign
 // share token points to: the decision in force, and for a step of a job
 // the job's decision on its final step. No auth required.
 func (c *Client) GetPublicSignOffByToken(ctx context.Context, token string) (*PublicSignOffAnswer, error) {
-	if token == "" {
-		return nil, errors.New("verdifax: token is required")
+	if err := checkShareToken(token); err != nil {
+		return nil, err
 	}
 	var out PublicSignOffAnswer
 	if err := c.doRequest(ctx, "GET", "/public/runs/"+url.PathEscape(token)+"/signoff.json", nil, &out); err != nil {
@@ -259,4 +262,17 @@ func (c *Client) getRawBody(ctx context.Context, path string) ([]byte, error) {
 		return nil, getErr
 	}
 	return raw.Body, nil
+}
+
+// checkShareToken refuses a share token before anything is sent: an empty
+// token, or "." or "..", which path escaping leaves unchanged and a server
+// or proxy collapses, so the request would leave the token route.
+func checkShareToken(token string) error {
+	switch token {
+	case "":
+		return invalid("verdifax: token is required")
+	case ".", "..":
+		return invalid("verdifax: token cannot be . or ..")
+	}
+	return nil
 }

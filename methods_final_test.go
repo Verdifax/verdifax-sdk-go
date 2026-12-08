@@ -194,7 +194,7 @@ func TestAttestedAndDeclaredAreDerivedOnACopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	empty := parityRow
-	empty.AttestedContext = map[string]any{"attested": true, "decision_note": "", "flag": false, "other": nil}
+	empty.AttestedContext = map[string]any{"attested": true, "decision_note": "", "actor_signature": false, "model_name": nil}
 	empty.ReproducibilityContext = &ReproducibilityContext{Declared: true}
 	if _, err := c.Execute(ctx, &empty); err != nil {
 		t.Fatal(err)

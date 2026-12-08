@@ -375,6 +375,20 @@ func OwnerChangePreimage(account, change, subject, signedAt, nonce string) []byt
 	return []byte(strings.Join([]string{ownerChangeForm, account, change, subject, signedAt, nonce}, "\x00"))
 }
 
+// OwnerChangePreimageChecked returns the bytes OwnerChangePreimage
+// returns, after the checks the Python, Node and R SDKs make: it returns
+// a *ValidationError, and no bytes, when a field is not valid UTF-8 or
+// holds a zero byte, which would let two inputs give one preimage.
+// OwnerChangePreimage itself makes no checks and is unchanged.
+func OwnerChangePreimageChecked(account, change, subject, signedAt, nonce string) ([]byte, error) {
+	if textErr := checkPreimageText(map[string]string{
+		"account": account, "change": change, "subject": subject, "signed_at": signedAt, "nonce": nonce,
+	}); textErr != nil {
+		return nil, textErr
+	}
+	return OwnerChangePreimage(account, change, subject, signedAt, nonce), nil
+}
+
 // approveOwnerChangeAt signs one owner change.
 func (s *requestSigner) approveOwnerChangeAt(account, change, subject, signedAt, nonce string) *OwnerSignature {
 	return &OwnerSignature{
@@ -399,7 +413,7 @@ func (c *Client) ownerChangeSigner() (*requestSigner, error) {
 func (c *Client) ownerAccountLabel(ctx context.Context, opts *OwnerChangeOptions) (string, error) {
 	if opts != nil && opts.AccountID != "" {
 		if !accountLabelPattern.MatchString(opts.AccountID) {
-			return "", fmt.Errorf("verdifax: AccountID %q is not an account number, account-N", opts.AccountID)
+			return "", invalidf("verdifax: AccountID %q is not an account number, account-N", opts.AccountID)
 		}
 		return opts.AccountID, nil
 	}
@@ -456,11 +470,11 @@ func (c *Client) SetAccountSetting(ctx context.Context, setting, value string, o
 	}
 	change, known := settingChanges[setting]
 	if !known {
-		return nil, fmt.Errorf("verdifax: setting must be %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
+		return nil, invalidf("verdifax: setting must be %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
 			AccountSettingVerdifaxStop, AccountSettingOwnerReads, setting)
 	}
 	if value != SettingAllowed && value != SettingBlocked {
-		return nil, fmt.Errorf("verdifax: value must be %q or %q (got %q)", SettingAllowed, SettingBlocked, value)
+		return nil, invalidf("verdifax: value must be %q or %q (got %q)", SettingAllowed, SettingBlocked, value)
 	}
 	signer, signerErr := c.ownerChangeSigner()
 	if signerErr != nil {
@@ -509,7 +523,7 @@ func (c *Client) DeleteRun(ctx context.Context, runID int64, recordHash string, 
 		return nil, keyErr
 	}
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	if hashErr := ValidateHex64(recordHash, "record_hash"); hashErr != nil {
 		return nil, hashErr
@@ -554,7 +568,7 @@ func (c *Client) AdminDeleteRun(ctx context.Context, runID int64) (*RunDeletionR
 		return nil, keyErr
 	}
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	out := &RunDeletionResult{}
 	if postErr := c.doRequest(ctx, "POST", fmt.Sprintf("%s/%d/delete", adminRunsPath, runID), nil, out); postErr != nil {
@@ -577,7 +591,7 @@ func (c *Client) AdminReplaceOwnerKey(ctx context.Context, accountID int64) (*Ow
 		return nil, keyErr
 	}
 	if accountID <= 0 {
-		return nil, errors.New("verdifax: accountID must be > 0")
+		return nil, invalid("verdifax: accountID must be > 0")
 	}
 	out := &OwnerKeyReplacement{}
 	if postErr := c.doRequest(ctx, "POST", fmt.Sprintf("%s/%d/owner-key/replace", adminAccountsPath, accountID), nil, out); postErr != nil {

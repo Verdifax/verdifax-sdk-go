@@ -6,10 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Round 64, data-use basis. A run may declare the data use its decision
@@ -42,7 +41,7 @@ func (d *DataUse) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decodeErr := decoder.Decode(&decoded); decodeErr != nil {
-		return fmt.Errorf("verdifax: policy_context.data_use: %w", decodeErr)
+		return invalidf("verdifax: policy_context.data_use: %w", decodeErr)
 	}
 	*d = DataUse(decoded)
 	return nil
@@ -72,26 +71,26 @@ var (
 // sending. It makes no request.
 func ValidateDataUse(du *DataUse) error {
 	if du == nil {
-		return errors.New("verdifax: policy_context.data_use is nil")
+		return invalid("verdifax: policy_context.data_use is nil")
 	}
 	if !dataUseCode.MatchString(du.Purpose) {
-		return fmt.Errorf("verdifax: policy_context.data_use.purpose %q is not a code of the form %s", du.Purpose, dataUseCode)
+		return invalidf("verdifax: policy_context.data_use.purpose %q is not a code of the form %s", du.Purpose, dataUseCode)
 	}
 	if !dataUseCode.MatchString(du.Basis) {
-		return fmt.Errorf("verdifax: policy_context.data_use.basis %q is not a code of the form %s", du.Basis, dataUseCode)
+		return invalidf("verdifax: policy_context.data_use.basis %q is not a code of the form %s", du.Basis, dataUseCode)
 	}
 	if len(du.Categories) > maxDataUseCategories {
-		return fmt.Errorf("verdifax: policy_context.data_use names more than %d categories", maxDataUseCategories)
+		return invalidf("verdifax: policy_context.data_use names more than %d categories", maxDataUseCategories)
 	}
 	seen := map[string]bool{}
 	for _, category := range du.Categories {
 		if !dataUseCode.MatchString(category) || seen[category] {
-			return fmt.Errorf("verdifax: policy_context.data_use.categories must be distinct codes of the form %s", dataUseCode)
+			return invalidf("verdifax: policy_context.data_use.categories must be distinct codes of the form %s", dataUseCode)
 		}
 		seen[category] = true
 	}
 	if du.Reference != "" && !dataUseReference.MatchString(du.Reference) {
-		return errors.New("verdifax: policy_context.data_use.reference must be hmac-sha256: and 64 lowercase hex digits, a keyed digest you compute (HMACSHA256Reference)")
+		return invalid("verdifax: policy_context.data_use.reference must be hmac-sha256: and 64 lowercase hex digits, a keyed digest you compute (HMACSHA256Reference)")
 	}
 	return nil
 }
@@ -105,22 +104,40 @@ func ValidateDataUse(du *DataUse) error {
 // request, and Verdifax seals the reference as declared without checking it.
 func HMACSHA256Reference(key []byte, id string) (string, error) {
 	if len(key) < minReferenceKeyBytes {
-		return "", fmt.Errorf("verdifax: the reference key must be at least %d bytes (got %d)", minReferenceKeyBytes, len(key))
+		return "", invalidf("verdifax: the reference key must be at least %d bytes (got %d)", minReferenceKeyBytes, len(key))
 	}
 	if id == "" {
-		return "", errors.New("verdifax: the identifier to reference is empty")
+		return "", invalid("verdifax: the identifier to reference is empty")
+	}
+	if !utf8.ValidString(id) {
+		return "", invalid("verdifax: the identifier to reference is not valid UTF-8, so its bytes are not text another SDK could hash the same")
 	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(id))
 	return dataUseReferencePrefix + hex.EncodeToString(mac.Sum(nil)), nil
 }
 
-// checkClientFields refuses an attested_context client_name or
+// attestedContextFields is every key the server reads in
+// attested_context, the list the other SDKs check against.
+var attestedContextFields = map[string]bool{
+	"attested": true, "actor_id": true, "actor_role": true, "authorization_policy": true,
+	"actor_signature": true, "model_provider": true, "model_name": true, "model_version": true,
+	"model_temperature": true, "prompt_hash": true, "decision_kind": true, "decision_result": true,
+	"decision_note": true, "client_name": true, "client_version": true,
+}
+
+// checkClientFields refuses a key the server does not read, and refuses
+// an attested_context client_name or
 // client_version the server would refuse: each, when present, is text of at
 // most 128 bytes of printable ASCII with no leading or trailing space. An
 // empty value is one left out. They are the AI assistant's own declared
 // name and version, sealed as declared, not verified.
 func checkClientFields(attested map[string]any) error {
+	for name := range attested {
+		if !attestedContextFields[name] {
+			return invalidf("verdifax: attested_context has a field the server does not read: %q", name)
+		}
+	}
 	for _, name := range []string{"client_name", "client_version"} {
 		value, present := attested[name]
 		if !present || value == nil {
@@ -128,14 +145,14 @@ func checkClientFields(attested map[string]any) error {
 		}
 		text, isText := value.(string)
 		if !isText {
-			return fmt.Errorf("verdifax: attested_context.%s must be text", name)
+			return invalidf("verdifax: attested_context.%s must be text", name)
 		}
 		if len(text) > maxClientFieldBytes || strings.TrimSpace(text) != text {
-			return fmt.Errorf("verdifax: attested_context.%s must be at most %d bytes with no leading or trailing space", name, maxClientFieldBytes)
+			return invalidf("verdifax: attested_context.%s must be at most %d bytes with no leading or trailing space", name, maxClientFieldBytes)
 		}
 		for i := 0; i < len(text); i++ {
 			if text[i] < 0x20 || text[i] > 0x7e {
-				return fmt.Errorf("verdifax: attested_context.%s must be printable ASCII", name)
+				return invalidf("verdifax: attested_context.%s must be printable ASCII", name)
 			}
 		}
 	}

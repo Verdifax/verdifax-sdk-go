@@ -193,11 +193,11 @@ type DataCheck struct {
 func (p *PolicyContext) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
 	if fieldsErr := json.Unmarshal(data, &fields); fieldsErr != nil {
-		return fmt.Errorf("verdifax: policy_context: %w", fieldsErr)
+		return invalidf("verdifax: policy_context: %w", fieldsErr)
 	}
 	for name, value := range fields {
 		if string(value) == "null" {
-			return fmt.Errorf("verdifax: policy_context: %s is null", name)
+			return invalidf("verdifax: policy_context: %s is null", name)
 		}
 	}
 	type fieldsOnly PolicyContext
@@ -205,7 +205,7 @@ func (p *PolicyContext) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decodeErr := decoder.Decode(&decoded); decodeErr != nil {
-		return fmt.Errorf("verdifax: policy_context: %w", decodeErr)
+		return invalidf("verdifax: policy_context: %w", decodeErr)
 	}
 	*p = PolicyContext(decoded)
 	return nil
@@ -225,24 +225,24 @@ func checkPolicyContext(p *PolicyContext) error {
 	switch p.ActorType {
 	case "", "agent", "user", "service", "system":
 	default:
-		return fmt.Errorf("verdifax: policy_context.actor_type %q is not agent, user, service or system", p.ActorType)
+		return invalidf("verdifax: policy_context.actor_type %q is not agent, user, service or system", p.ActorType)
 	}
 	switch p.ObjectType {
 	case "", "text", "transaction", "code", "data", "model", "file":
 	default:
-		return fmt.Errorf("verdifax: policy_context.object_type %q is not text, transaction, code, data, model or file", p.ObjectType)
+		return invalidf("verdifax: policy_context.object_type %q is not text, transaction, code, data, model or file", p.ObjectType)
 	}
 	switch p.Classification {
 	case "", "PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED", "TOP_SECRET", "TS_SCI":
 	default:
-		return fmt.Errorf("verdifax: policy_context.classification %q is not PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED, TOP_SECRET or TS_SCI",
+		return invalidf("verdifax: policy_context.classification %q is not PUBLIC, INTERNAL, CONFIDENTIAL, RESTRICTED, TOP_SECRET or TS_SCI",
 			p.Classification)
 	}
 	if p.SessionAgeSeconds < 0 {
-		return errors.New("verdifax: policy_context.session_age_seconds cannot be negative")
+		return invalid("verdifax: policy_context.session_age_seconds cannot be negative")
 	}
 	if objectIDBytes := len(wireString(p.ObjectID)); objectIDBytes > maxPolicyObjectIDBytes {
-		return fmt.Errorf("verdifax: policy_context.object_id is longer than %d bytes (got %d)", maxPolicyObjectIDBytes, objectIDBytes)
+		return invalidf("verdifax: policy_context.object_id is longer than %d bytes (got %d)", maxPolicyObjectIDBytes, objectIDBytes)
 	}
 	if dqErr := checkDataQuality(p.DataQuality); dqErr != nil {
 		return dqErr
@@ -278,24 +278,24 @@ func checkDataQuality(dq *DataQuality) error {
 		return nil
 	}
 	if len(wireString(dq.Source)) > 200 {
-		return errors.New("verdifax: policy_context.data_quality.source is longer than 200 bytes")
+		return invalid("verdifax: policy_context.data_quality.source is longer than 200 bytes")
 	}
 	if dq.AsOf != "" && !validAsOf(dq.AsOf) {
-		return fmt.Errorf("verdifax: policy_context.data_quality.as_of %q is not a time of the form 2026-11-11T09:00:00Z or 2026-11-11T09:00:00+05:30", dq.AsOf)
+		return invalidf("verdifax: policy_context.data_quality.as_of %q is not a time of the form 2026-11-11T09:00:00Z or 2026-11-11T09:00:00+05:30", dq.AsOf)
 	}
 	if len(dq.Checks) > 50 {
-		return errors.New("verdifax: policy_context.data_quality names more than 50 checks")
+		return invalid("verdifax: policy_context.data_quality names more than 50 checks")
 	}
 	seen := map[string]bool{}
 	for _, check := range dq.Checks {
 		if strings.TrimSpace(check.Name) == "" || len(wireString(check.Name)) > 100 || seen[check.Name] {
-			return errors.New("verdifax: each policy_context.data_quality check needs a distinct name of at most 100 bytes")
+			return invalid("verdifax: each policy_context.data_quality check needs a distinct name of at most 100 bytes")
 		}
 		seen[check.Name] = true
 		switch check.Result {
 		case "pass", "fail", "warn":
 		default:
-			return fmt.Errorf("verdifax: policy_context.data_quality check %q has result %q, not pass, fail or warn", check.Name, check.Result)
+			return invalidf("verdifax: policy_context.data_quality check %q has result %q, not pass, fail or warn", check.Name, check.Result)
 		}
 	}
 	return nil
@@ -311,7 +311,7 @@ func checkPolicyFields(prepared *ExecuteRequest) error {
 		return clientErr
 	}
 	if prepared.PolicyContext.describesActor() && prepared.AttestedContext["attested"] != true {
-		return errors.New("verdifax: policy_context.actor_type, mfa_satisfied and session_age_seconds describe the attested actor; send AttestedContext with the actor")
+		return invalid("verdifax: policy_context.actor_type, mfa_satisfied and session_age_seconds describe the attested actor; send AttestedContext with the actor")
 	}
 	if prepared.ExpectedPolicyHash == "" {
 		return nil
@@ -324,10 +324,10 @@ func checkPolicyFields(prepared *ExecuteRequest) error {
 // invalid UTF-8 byte.
 func checkPolicyText(document string) error {
 	if document == "" {
-		return errors.New("verdifax: document is required")
+		return invalid("verdifax: document is required")
 	}
 	if !utf8.ValidString(document) {
-		return errors.New("verdifax: document is not valid UTF-8, so it could not be sent unchanged")
+		return invalid("verdifax: document is not valid UTF-8, so it could not be sent unchanged")
 	}
 	return nil
 }
@@ -353,7 +353,10 @@ func (s *requestSigner) approveActivationAt(chainID, documentHash, previousHash,
 // checkActivationFields refuses values no change could carry.
 func checkActivationFields(chainID, documentHash, previousHash string) error {
 	if chainID == "" {
-		return errors.New("verdifax: chain_id is required")
+		return invalid("verdifax: chain_id is required")
+	}
+	if zeroErr := refuseZeroBytes(map[string]string{"chain_id": chainID}); zeroErr != nil {
+		return zeroErr
 	}
 	if documentErr := ValidateHex64(documentHash, "document_hash"); documentErr != nil {
 		return documentErr
@@ -380,6 +383,9 @@ func PolicyActivationApproval(key SigningKey, chainID, documentHash, previousHas
 	}
 	if opts == nil {
 		opts = &SignRequestOptions{}
+	}
+	if zeroErr := refuseZeroBytes(map[string]string{"signed_at": opts.SignedAt, "nonce": opts.Nonce}); zeroErr != nil {
+		return nil, zeroErr
 	}
 	signedAt, nonce := opts.SignedAt, opts.Nonce
 	if signedAt == "" {
@@ -500,10 +506,10 @@ func (c *Client) testPolicyAt(ctx context.Context, base, method string, req *Pol
 		return nil, keyErr
 	}
 	if req == nil {
-		return nil, errors.New("verdifax: PolicyTestRequest is required")
+		return nil, invalid("verdifax: PolicyTestRequest is required")
 	}
 	if (req.Document == "") == (req.DocumentHash == "") {
-		return nil, fmt.Errorf("verdifax: %s needs exactly one of Document and DocumentHash", method)
+		return nil, invalidf("verdifax: %s needs exactly one of Document and DocumentHash", method)
 	}
 	if req.Document != "" {
 		if textErr := checkPolicyText(req.Document); textErr != nil {

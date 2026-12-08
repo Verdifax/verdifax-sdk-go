@@ -21,7 +21,7 @@ const (
 	// seconds, and a client that gave up then reported an error for a run
 	// the server went on to seal.
 	DefaultTimeout = 90 * time.Second
-	UserAgent      = "verdifax-sdk-go/1.18.0"
+	UserAgent      = "verdifax-sdk-go/1.19.0"
 
 	// HeaderAPIKey is the canonical header name for API-key auth.
 	// Verdifax uses this rather than Authorization: Bearer because
@@ -54,7 +54,8 @@ type Config struct {
 	HTTPClient *http.Client
 
 	// Timeout is the per-request deadline used when HTTPClient
-	// is nil. Ignored when HTTPClient is set.
+	// is nil. It covers every try of a request, retries and the
+	// pauses between them included. Ignored when HTTPClient is set.
 	Timeout time.Duration
 
 	// UserAgent overrides the default User-Agent header. Useful
@@ -72,7 +73,8 @@ type Config struct {
 	// RetryBaseDelay is the first inter-retry sleep. The retry
 	// transport doubles it on each subsequent retry (exponential
 	// backoff with full jitter). Defaults to
-	// DefaultRetryBaseDelay.
+	// DefaultRetryBaseDelay when zero; NewClient refuses a negative
+	// value.
 	RetryBaseDelay time.Duration
 
 	// SigningKey, when set, signs every path to POST /execute with
@@ -108,8 +110,12 @@ type Client struct {
 }
 
 // NewClient validates the config and returns a Client. Returns
-// an error when the config is missing required fields.
+// an error when the config is missing required fields or
+// RetryBaseDelay is negative.
 func NewClient(cfg Config) (*Client, error) {
+	if cfg.RetryBaseDelay < 0 {
+		return nil, invalidf("verdifax: RetryBaseDelay must not be negative, got %v", cfg.RetryBaseDelay)
+	}
 	c := &Client{
 		baseURL:   strings.TrimRight(cfg.BaseURL, "/"),
 		apiKey:    cfg.APIKey,
@@ -213,22 +219,34 @@ func (c *Client) doRequestWith(ctx context.Context, httpClient *http.Client, met
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errMsg := strings.TrimSpace(string(respBytes))
 		// Try to extract the orchestrator's structured error message.
+		// The message is the body's error, then message, then detail, as
+		// the Python SDK reads it; otherwise the raw body.
 		var envelope struct {
-			Error         string `json:"error"`
+			Error         any    `json:"error"`
+			Message       any    `json:"message"`
+			Detail        any    `json:"detail"`
+			ErrorStage    any    `json:"error_stage"`
 			RecordHash    string `json:"record_hash"`
 			AivpTraceText string `json:"aivp_trace_text"`
 		}
-		if json.Unmarshal(respBytes, &envelope) == nil && envelope.Error != "" {
-			errMsg = envelope.Error
+		stage := ""
+		if json.Unmarshal(respBytes, &envelope) == nil {
+			for _, field := range []any{envelope.Error, envelope.Message, envelope.Detail} {
+				if text, isText := field.(string); isText && text != "" {
+					errMsg = text
+					break
+				}
+			}
+			stage, _ = envelope.ErrorStage.(string)
 		}
 		switch resp.StatusCode {
 		case http.StatusUnauthorized:
-			return &AuthError{Status: resp.StatusCode, Message: errMsg}
+			return &AuthError{Status: resp.StatusCode, Message: errMsg, body: string(respBytes)}
 		case http.StatusNotFound:
-			return &NotFoundError{Path: path, Message: errMsg}
+			return &NotFoundError{Path: path, Message: errMsg, body: string(respBytes)}
 		default:
-			return &APIError{Status: resp.StatusCode, Path: path, Message: errMsg, RecordHash: envelope.RecordHash,
-				AivpTraceText: envelope.AivpTraceText, body: string(respBytes)}
+			return &APIError{Status: resp.StatusCode, Path: path, Message: errMsg, RecordHash: Hex64(envelope.RecordHash),
+				AivpTraceText: envelope.AivpTraceText, ErrorStage: stage, body: string(respBytes)}
 		}
 	}
 

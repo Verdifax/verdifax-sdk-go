@@ -35,7 +35,7 @@ func TestRemainingRoutesCallTheirPaths(t *testing.T) {
 		{"/public/runs/a b/receipt.json", func(c *Client) error { _, callErr := c.GetPublicReceiptByToken(ctx, "a b"); return callErr }},
 	}
 	for _, entry := range calls {
-		c, seen := parityServer(t, Config{}, 200, `{"ok":true}`)
+		c, seen := parityServer(t, Config{}, 200, `{"ok":true,"report":{}}`)
 		if callErr := entry.call(c); callErr != nil {
 			t.Fatalf("%s: %v", entry.path, callErr)
 		}

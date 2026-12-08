@@ -52,9 +52,9 @@ func startExtendedMock(t *testing.T) *httptest.Server {
 
 	mux.HandleFunc("GET /runs/{id}/allow-token", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"envelope_id":  "env-test",
-			"fired_rule":   "allow-all",
-			"sealed_hash":  repeat("c", 64),
+			"envelope_id": "env-test",
+			"fired_rule":  "allow-all",
+			"sealed_hash": repeat("c", 64),
 		})
 	})
 

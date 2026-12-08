@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 )
 
 // Round 64, the board summary and the response-time report. Both are
@@ -155,7 +154,7 @@ func (c *Client) CreateSummary(ctx context.Context, from, to string) (*SummaryAn
 		return nil, keyErr
 	}
 	if from == "" || to == "" {
-		return nil, errors.New("verdifax: from and to are required, RFC 3339 times such as 2026-11-01T00:00:00Z")
+		return nil, invalid("verdifax: from and to are required, RFC 3339 times such as 2026-11-01T00:00:00Z")
 	}
 	out := &SummaryAnswer{}
 	if postErr := c.doRequest(ctx, "POST", summariesPath, map[string]string{"from": from, "to": to}, out); postErr != nil {
@@ -181,7 +180,7 @@ func checkSummaryHead(h *FeedHead, p *PeriodSummary, what string) error {
 	switch {
 	case h.Format != "verdifax.feed-head.v1":
 		return fmt.Errorf("verdifax: %s returned a head that is not a verdifax.feed-head.v1 statement (format %q)", what, h.Format)
-	case !strings.HasPrefix(h.Account, "account-") || h.Sequence <= 0 || h.StatedAt == "":
+	case !accountLabelPattern.MatchString(h.Account) || h.Sequence <= 0 || h.StatedAt == "":
 		return fmt.Errorf("verdifax: %s returned a head with no usable account, sequence or stated_at", what)
 	case !summaryHashPattern.MatchString(string(h.HeadHash)) || !summaryHashPattern.MatchString(string(h.HeadStatementHash)):
 		return fmt.Errorf("verdifax: %s returned a head with no usable head_hash or head_statement_hash", what)
@@ -202,7 +201,7 @@ func (c *Client) GetSummaryHead(ctx context.Context, id int64) (*FeedHead, error
 		return nil, keyErr
 	}
 	if id <= 0 {
-		return nil, errors.New("verdifax: id must be > 0")
+		return nil, invalid("verdifax: id must be > 0")
 	}
 	out := &FeedHead{}
 	if getErr := c.doRequest(ctx, "GET", fmt.Sprintf("%s/%d/head", summariesPath, id), nil, out); getErr != nil {
@@ -222,7 +221,7 @@ func (c *Client) ListSummaries(ctx context.Context, limit int) (*SummaryList, er
 		return nil, keyErr
 	}
 	if limit < 0 {
-		return nil, errors.New("verdifax: limit must be 1 or more, or 0 for the server's default")
+		return nil, invalid("verdifax: limit must be 1 or more, or 0 for the server's default")
 	}
 	path := summariesPath
 	if limit > 0 {
@@ -254,7 +253,7 @@ func (c *Client) GetSummary(ctx context.Context, id int64) (*PeriodSummary, erro
 		return nil, keyErr
 	}
 	if id <= 0 {
-		return nil, errors.New("verdifax: id must be > 0")
+		return nil, invalid("verdifax: id must be > 0")
 	}
 	out := &PeriodSummary{}
 	if getErr := c.doRequest(ctx, "GET", fmt.Sprintf("%s/%d", summariesPath, id), nil, out); getErr != nil {
@@ -275,10 +274,10 @@ func (c *Client) DownloadSummaryReport(ctx context.Context, id int64, w io.Write
 		return keyErr
 	}
 	if id <= 0 {
-		return errors.New("verdifax: id must be > 0")
+		return invalid("verdifax: id must be > 0")
 	}
 	if w == nil {
-		return errors.New("verdifax: a writer is required")
+		return invalid("verdifax: a writer is required")
 	}
 	var raw rawResponse
 	if getErr := c.doRequest(ctx, "GET", fmt.Sprintf("%s/%d/report.pdf", summariesPath, id), nil, &raw); getErr != nil {
@@ -441,13 +440,13 @@ func (c *Client) GetResponseTimes(ctx context.Context, from, to string, opts *Re
 		return nil, keyErr
 	}
 	if from == "" || to == "" {
-		return nil, errors.New("verdifax: from and to are required, RFC 3339 times such as 2026-11-01T00:00:00Z")
+		return nil, invalid("verdifax: from and to are required, RFC 3339 times such as 2026-11-01T00:00:00Z")
 	}
 	if opts == nil {
 		opts = &ResponseTimesOptions{}
 	}
 	if opts.Target < 0 || opts.Target > MaxResponseTargetSeconds {
-		return nil, fmt.Errorf("verdifax: Target must be a whole number of seconds from 1 to %d, or 0 for none", MaxResponseTargetSeconds)
+		return nil, invalidf("verdifax: Target must be a whole number of seconds from 1 to %d, or 0 for none", MaxResponseTargetSeconds)
 	}
 	q := url.Values{}
 	q.Set("from", from)

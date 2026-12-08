@@ -41,11 +41,11 @@ type JobLink struct {
 func (j *JobLink) UnmarshalJSON(data []byte) error {
 	var fields map[string]json.RawMessage
 	if fieldsErr := json.Unmarshal(data, &fields); fieldsErr != nil {
-		return fmt.Errorf("verdifax: job block: %w", fieldsErr)
+		return invalidf("verdifax: job block: %w", fieldsErr)
 	}
 	for name, value := range fields {
 		if string(value) == "null" {
-			return fmt.Errorf("verdifax: job block: %s is null", name)
+			return invalidf("verdifax: job block: %s is null", name)
 		}
 	}
 	type fieldsOnly JobLink
@@ -53,7 +53,7 @@ func (j *JobLink) UnmarshalJSON(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if decodeErr := decoder.Decode(&decoded); decodeErr != nil {
-		return fmt.Errorf("verdifax: job block: %w", decodeErr)
+		return invalidf("verdifax: job block: %w", decodeErr)
 	}
 	*j = JobLink(decoded)
 	return nil
@@ -76,7 +76,7 @@ func (j *JobLink) preimageFields() []string {
 // validateJobName returns nil if value can be a job_id or step_id.
 func validateJobName(value, fieldName string) error {
 	if !jobNamePattern.MatchString(value) {
-		return fmt.Errorf("verdifax: %s must be 1 to 128 letters, digits, dots, underscores, colons or dashes", fieldName)
+		return invalidf("verdifax: %s must be 1 to 128 letters, digits, dots, underscores, colons or dashes", fieldName)
 	}
 	return nil
 }
@@ -170,6 +170,10 @@ func WithFinal() StepOption {
 // returns the same error Attest returns, and the step stays in the map,
 // so a later step can name it.
 //
+// A step whose run failed (a 422 that carries no stored deny, halt or
+// attestation-gap receipt, whatever stage it names) is not recorded: the
+// server gives the step back, so send it again under the same step id.
+//
 // A step that sealed nothing, such as a timeout, a 409 or one refused for
 // its signature, is not in the map and does not change the default
 // WithAfter. WithAfter naming a step that is not in the map is refused
@@ -184,13 +188,16 @@ func (j *Job) Step(ctx context.Context, stepID string, req *AttestRequest, opts 
 		return nil, stepIDErr
 	}
 	if req == nil {
-		return nil, errors.New("verdifax: AttestRequest is required")
+		return nil, invalid("verdifax: AttestRequest is required")
 	}
 	if req.Job != nil {
-		return nil, errors.New("verdifax: Job.Step builds the job block, so AttestRequest.Job must be nil")
+		return nil, invalid("verdifax: Job.Step builds the job block, so AttestRequest.Job must be nil")
 	}
 	options := stepOptions{}
 	for _, opt := range opts {
+		if opt == nil {
+			return nil, invalid("verdifax: a step option is nil")
+		}
 		opt(&options)
 	}
 	previous, previousErr := j.previousHashes(options)
@@ -203,7 +210,13 @@ func (j *Job) Step(ctx context.Context, stepID string, req *AttestRequest, opts 
 	out, attestErr := j.client.Attest(ctx, &step)
 	if attestErr != nil {
 		var refused *APIError
-		if errors.As(attestErr, &refused) {
+		// The server puts a stored deny, halt or attestation-gap receipt in
+		// the job as the step: the body holds the receipt and a run_id
+		// above 0. A receipt with no stored run (run_id 0 or missing, when
+		// the server could not store it) and any other error, a failed run
+		// at any stage included, leave the step free, and the server gives
+		// it back.
+		if errors.As(attestErr, &refused) && refused.storedRun() && refused.SealedReceipt() != "" {
 			j.record(stepID, refused.RecordHash, refused.SignedRequest)
 		}
 		return nil, attestErr
@@ -216,6 +229,18 @@ func (j *Job) Step(ctx context.Context, stepID string, req *AttestRequest, opts 
 	}
 	j.record(stepID, out.RecordHash, out.SignedRequest)
 	return out, nil
+}
+
+// storedRun reports whether the error body names a stored run: a run_id
+// that is a number above 0.
+func (e *APIError) storedRun() bool {
+	var envelope struct {
+		RunID *float64 `json:"run_id"`
+	}
+	if json.Unmarshal([]byte(e.body), &envelope) != nil || envelope.RunID == nil {
+		return false
+	}
+	return *envelope.RunID > 0
 }
 
 // previousHashes turns the step ids a step follows into record hashes.
@@ -233,7 +258,7 @@ func (j *Job) previousHashes(options stepOptions) ([]string, error) {
 	for _, stepID := range after {
 		hash, known := j.hashes[stepID]
 		if !known {
-			return nil, fmt.Errorf("verdifax: no step %q has run in job %s", stepID, j.id)
+			return nil, invalidf("verdifax: no step %q has run in job %s", stepID, j.id)
 		}
 		previous = append(previous, hash)
 	}

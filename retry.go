@@ -27,6 +27,16 @@ import (
 //     rate-limit budget; the SDK retries instead of crashing the
 //     caller's flow
 //
+// A retryable answer with a Retry-After header of whole seconds N is
+// never retried before N seconds: when N is more than
+// MaxRetryAfterSeconds, or the wait would pass the request's context
+// deadline, that answer is returned at once; otherwise the next try
+// waits the longer of the backoff and N seconds.
+//
+// When every try is spent on a retryable status, the last answer is
+// returned, so the caller gets its *APIError with the status and the
+// server's message.
+//
 // 4xx errors other than 429 are returned to the caller without
 // retry (they're application-level and won't resolve by waiting).
 type retryTransport struct {
@@ -50,13 +60,18 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 
 	var lastErr error
+	wait := time.Duration(0)
 	for attempt := 0; attempt <= t.maxRetries; attempt++ {
 		if attempt > 0 {
 			// Exponential backoff with full jitter:
 			//   sleep = rand_between(0, baseDelay * 2^(attempt-1))
-			// Bounded by the request's context deadline (if set).
+			// at least the answer's Retry-After, bounded by the
+			// request's context deadline (if set).
 			max := t.baseDelay * (1 << uint(attempt-1))
 			sleep := time.Duration(rand.Int64N(int64(max + 1)))
+			if wait > sleep {
+				sleep = wait
+			}
 			if !sleepWithContext(req, sleep) {
 				return nil, req.Context().Err()
 			}
@@ -68,9 +83,20 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			req.Body = io.NopCloser(bytes.NewReader(body))
 		}
 
-		resp, err := t.next.RoundTrip(req)
-		if err == nil && !shouldRetry(resp.StatusCode) {
+		resp, roundTripErr := t.next.RoundTrip(req)
+		if roundTripErr == nil && !shouldRetry(resp.StatusCode) {
 			return resp, nil
+		}
+		if roundTripErr == nil {
+			// The last try's answer goes back to the caller as it is,
+			// and so does one whose Retry-After is not waited out.
+			retryAfter, hasRetryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+			if attempt == t.maxRetries || (hasRetryAfter && !retryAfterFits(req, retryAfter)) {
+				return resp, nil
+			}
+			wait = retryAfter
+		} else {
+			wait = 0
 		}
 
 		// Drain + close any partial response so the underlying
@@ -79,13 +105,52 @@ func (t *retryTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			_, _ = io.Copy(io.Discard, resp.Body)
 			_ = resp.Body.Close()
 		}
-		lastErr = err
+		lastErr = roundTripErr
 	}
 
 	if lastErr != nil {
 		return nil, lastErr
 	}
 	return nil, errors.New("verdifax: retry budget exhausted")
+}
+
+// MaxRetryAfterSeconds is the longest Retry-After the retry transport
+// waits out. A longer one, such as a daily quota's, returns the answer
+// at once instead of holding the call.
+const MaxRetryAfterSeconds = 60
+
+// parseRetryAfter reads a Retry-After header of whole seconds. Any
+// other form (missing, an HTTP date, other text) reports false, and the
+// normal backoff applies.
+func parseRetryAfter(value string) (time.Duration, bool) {
+	if value == "" {
+		return 0, false
+	}
+	seconds := int64(0)
+	for _, digit := range value {
+		if digit < '0' || digit > '9' {
+			return 0, false
+		}
+		// Past a year the exact value no longer matters: it is far over
+		// MaxRetryAfterSeconds, and stopping here cannot overflow.
+		if seconds < 86400*365 {
+			seconds = seconds*10 + int64(digit-'0')
+		}
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
+// retryAfterFits reports whether a Retry-After wait is waited out: at
+// most MaxRetryAfterSeconds, and ending before the request's context
+// deadline, if it has one.
+func retryAfterFits(req *http.Request, wait time.Duration) bool {
+	if wait > MaxRetryAfterSeconds*time.Second {
+		return false
+	}
+	if deadline, hasDeadline := req.Context().Deadline(); hasDeadline && time.Now().Add(wait).After(deadline) {
+		return false
+	}
+	return true
 }
 
 // isRetryableMethod returns true for HTTP methods the SDK is

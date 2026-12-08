@@ -1,9 +1,9 @@
 package verdifax
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 )
 
@@ -64,10 +64,10 @@ func (c *Client) ExecuteBatch(ctx context.Context, runs []ExecuteRequest) (*Exec
 		return nil, keyErr
 	}
 	if len(runs) == 0 {
-		return nil, errors.New("verdifax: ExecuteBatch needs at least one run")
+		return nil, invalid("verdifax: ExecuteBatch needs at least one run")
 	}
 	if len(runs) > MaxBatchRows {
-		return nil, fmt.Errorf("verdifax: ExecuteBatch accepts at most %d runs (got %d)", MaxBatchRows, len(runs))
+		return nil, invalidf("verdifax: ExecuteBatch accepts at most %d runs (got %d)", MaxBatchRows, len(runs))
 	}
 	rows := make([]any, len(runs))
 	signedTexts := make([]string, len(runs))
@@ -81,12 +81,30 @@ func (c *Client) ExecuteBatch(ctx context.Context, runs []ExecuteRequest) (*Exec
 	body := struct {
 		Runs []any `json:"runs"`
 	}{Runs: rows}
-	out := &ExecuteBatchResponse{}
-	if batchErr := c.doRequest(ctx, "POST", "/execute/batch", body, out); batchErr != nil {
+	raw := &rawResponse{}
+	if batchErr := c.doRequest(ctx, "POST", "/execute/batch", body, raw); batchErr != nil {
 		return nil, batchErr
 	}
-	// The server answers each row at its own position in Results.
-	for i := range min(len(out.Results), len(signedTexts)) {
+	out := &ExecuteBatchResponse{}
+	var shape struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if decodeErr := json.Unmarshal(raw.Body, out); decodeErr != nil {
+		return nil, fmt.Errorf("verdifax: decode response body: %w (body=%q)", decodeErr, raw.Body)
+	}
+	_ = json.Unmarshal(raw.Body, &shape)
+	// The server answers each row at its own position in Results, one
+	// result per row; any other answer cannot be paired with the rows sent.
+	if len(out.Results) != len(runs) {
+		return nil, fmt.Errorf("verdifax: the batch answer has %d results for the %d runs sent", len(out.Results), len(runs))
+	}
+	for i := range out.Results {
+		if trimmed := bytes.TrimSpace(shape.Results[i]); len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, fmt.Errorf("verdifax: the batch answer's result %d is not an object", i)
+		}
+		if out.Results[i].Index != i {
+			return nil, fmt.Errorf("verdifax: the batch answer gives result %d index %d, so it cannot be paired with the runs sent", i, out.Results[i].Index)
+		}
 		out.Results[i].SignedRequest = signedTexts[i]
 	}
 	return out, nil

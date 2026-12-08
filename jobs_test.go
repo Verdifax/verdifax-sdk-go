@@ -60,7 +60,10 @@ func newJobServer(t *testing.T, key SigningKey) (*Client, *jobServer) {
 		}
 		if server.refuse[stepID] {
 			w.WriteHeader(http.StatusUnprocessableEntity)
-			fmt.Fprintf(w, `{"ok":false,"error":"policy denied","error_stage":"PEPG","record_hash":%q}`, stepHash(stepID))
+			// A PEPG deny carries its stored run and sealed receipt beside the
+			// hash, as the server sends it.
+			fmt.Fprintf(w, `{"ok":false,"run_id":2,"error":"policy denied","error_stage":"PEPG","record_hash":%q,"deny_receipt":{"envelope_id":"env-1","hash":%q}}`,
+				stepHash(stepID), stepHash(stepID))
 			return
 		}
 		fmt.Fprintf(w, `{"ok":true,"run_id":1,"record_hash":%q}`, stepHash(stepID))

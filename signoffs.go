@@ -180,6 +180,43 @@ func SignOffPreimage(chainID, previousHash string, target SignOffTarget, decisio
 		strconv.FormatInt(target.RunID, 10), target.Digest, target.JobID, decision, noteHash, signedAt, nonce}, "\x00"))
 }
 
+// SignOffPreimageChecked returns the bytes SignOffPreimage returns, after
+// the checks the Python, Node and R SDKs make. It returns a
+// *ValidationError, and no bytes, when a field is not valid UTF-8 or
+// holds a zero byte, which would let two inputs give one preimage;
+// previousHash or the target's digest is not 64 lowercase hex
+// characters; the target's kind is not record, receipt or job; its run
+// ID is less than 1; a job target has no valid job ID or another target
+// has one; decision is not approve or reject; or noteHash is neither
+// empty nor 64 lowercase hex characters. SignOffPreimage itself makes no
+// checks and is unchanged.
+func SignOffPreimageChecked(chainID, previousHash string, target SignOffTarget, decision, noteHash, signedAt, nonce string) ([]byte, error) {
+	if textErr := checkPreimageText(map[string]string{
+		"chain_id": chainID, "previous_signoff_hash": previousHash, "target kind": target.Kind,
+		"target digest": target.Digest, "target job_id": target.JobID, "decision": decision,
+		"note_hash": noteHash, "signed_at": signedAt, "nonce": nonce,
+	}); textErr != nil {
+		return nil, textErr
+	}
+	if hashErr := ValidateHex64(previousHash, "previous_signoff_hash"); hashErr != nil {
+		return nil, hashErr
+	}
+	if inputErr := checkSignOffInput(target, decision); inputErr != nil {
+		return nil, inputErr
+	}
+	if target.Kind == SignOffTargetJob {
+		if jobErr := validateJobName(target.JobID, "target job_id"); jobErr != nil {
+			return nil, jobErr
+		}
+	}
+	if noteHash != "" {
+		if noteErr := ValidateHex64(noteHash, "note_hash"); noteErr != nil {
+			return nil, noteErr
+		}
+	}
+	return SignOffPreimage(chainID, previousHash, target, decision, noteHash, signedAt, nonce), nil
+}
+
 // approverKeyProofPreimage is what a new approver key signs: the form, a
 // zero byte, the base64 public key.
 func approverKeyProofPreimage(publicKey string) []byte {
@@ -196,10 +233,10 @@ func approverKeyProofPreimage(publicKey string) []byte {
 func ApproverKeyProof(key SigningKey) (publicKey, proof string, err error) {
 	signer, keyErr := newRequestSigner(key)
 	if keyErr != nil {
-		return "", "", fmt.Errorf("verdifax: approver key: %w", keyErr)
+		return "", "", invalidf("verdifax: approver key: %w", keyErr)
 	}
 	if signer == nil {
-		return "", "", errors.New("verdifax: an approver key is required")
+		return "", "", invalid("verdifax: an approver key is required")
 	}
 	publicKey = signer.publicKeyBase64()
 	return publicKey, base64.StdEncoding.EncodeToString(ed25519.Sign(signer.key, approverKeyProofPreimage(publicKey))), nil
@@ -222,19 +259,19 @@ func checkSignOffInput(target SignOffTarget, decision string) error {
 	switch target.Kind {
 	case SignOffTargetRecord, SignOffTargetReceipt, SignOffTargetJob:
 	default:
-		return fmt.Errorf("verdifax: target kind %q is not record, receipt or job", target.Kind)
+		return invalidf("verdifax: target kind %q is not record, receipt or job", target.Kind)
 	}
 	if target.RunID <= 0 {
-		return errors.New("verdifax: target run_id must be > 0")
+		return invalid("verdifax: target run_id must be > 0")
 	}
 	if digestErr := ValidateHex64(target.Digest, "target digest"); digestErr != nil {
 		return digestErr
 	}
 	if (target.Kind == SignOffTargetJob) != (target.JobID != "") {
-		return errors.New("verdifax: a job target names its job_id, and only a job target does")
+		return invalid("verdifax: a job target names its job_id, and only a job target does")
 	}
 	if decision != SignOffApprove && decision != SignOffReject {
-		return fmt.Errorf("verdifax: decision %q is not approve or reject", decision)
+		return invalidf("verdifax: decision %q is not approve or reject", decision)
 	}
 	return nil
 }
@@ -245,10 +282,10 @@ func checkSignOffInput(target SignOffTarget, decision string) error {
 func (c *Client) approverSigner(approverKey SigningKey) (*requestSigner, error) {
 	signer, keyErr := newRequestSigner(approverKey)
 	if keyErr != nil {
-		return nil, fmt.Errorf("verdifax: approver key: %w", keyErr)
+		return nil, invalidf("verdifax: approver key: %w", keyErr)
 	}
 	if signer == nil {
-		return nil, errors.New("verdifax: an approver key is required")
+		return nil, invalid("verdifax: an approver key is required")
 	}
 	if ownErr := c.refuseOwnKey(signer.publicKeyBase64()); ownErr != nil {
 		return nil, ownErr
@@ -260,7 +297,7 @@ func (c *Client) approverSigner(approverKey SigningKey) (*requestSigner, error) 
 // public key, which the server would refuse with HTTP 409.
 func (c *Client) refuseOwnKey(publicKey string) error {
 	if own := c.signer.Load(); own != nil && own.publicKeyBase64() == publicKey {
-		return errors.New("verdifax: the approver key is this client's SigningKey, a request key; an approver key must be a different key")
+		return invalid("verdifax: the approver key is this client's SigningKey, a request key; an approver key must be a different key")
 	}
 	return nil
 }
@@ -291,7 +328,7 @@ type RegisterApproverRequest struct {
 func (c *Client) approverKeyAndProof(req *RegisterApproverRequest) (string, string, error) {
 	hasKey, hasProof := req.ApproverKey != nil, req.PublicKey != "" || req.Proof != ""
 	if hasKey == hasProof {
-		return "", "", errors.New("verdifax: RegisterApprover needs exactly one of ApproverKey, and PublicKey with Proof")
+		return "", "", invalid("verdifax: RegisterApprover needs exactly one of ApproverKey, and PublicKey with Proof")
 	}
 	if hasKey {
 		if _, signerErr := c.approverSigner(req.ApproverKey); signerErr != nil {
@@ -302,10 +339,10 @@ func (c *Client) approverKeyAndProof(req *RegisterApproverRequest) (string, stri
 	public, publicErr := base64.StdEncoding.DecodeString(req.PublicKey)
 	proof, proofErr := base64.StdEncoding.DecodeString(req.Proof)
 	if publicErr != nil || len(public) != ed25519.PublicKeySize {
-		return "", "", errors.New("verdifax: PublicKey must be a base64 Ed25519 public key")
+		return "", "", invalid("verdifax: PublicKey must be a base64 Ed25519 public key")
 	}
 	if proofErr != nil || !ed25519.Verify(public, approverKeyProofPreimage(req.PublicKey), proof) {
-		return "", "", errors.New("verdifax: Proof does not verify: it must be the approver key's signature over verdifax.approver-key.v1, a zero byte and PublicKey")
+		return "", "", invalid("verdifax: Proof does not verify: it must be the approver key's signature over verdifax.approver-key.v1, a zero byte and PublicKey")
 	}
 	if ownErr := c.refuseOwnKey(req.PublicKey); ownErr != nil {
 		return "", "", ownErr
@@ -328,14 +365,14 @@ func (c *Client) RegisterApprover(ctx context.Context, req *RegisterApproverRequ
 		return nil, keyErr
 	}
 	if req == nil {
-		return nil, errors.New("verdifax: RegisterApproverRequest is required")
+		return nil, invalid("verdifax: RegisterApproverRequest is required")
 	}
 	trimmed := strings.TrimSpace(req.Name)
 	if trimmed == "" || len(trimmed) > maxApproverNameBytes {
-		return nil, fmt.Errorf("verdifax: approver name is required, at most %d bytes", maxApproverNameBytes)
+		return nil, invalidf("verdifax: approver name is required, at most %d bytes", maxApproverNameBytes)
 	}
 	if !utf8.ValidString(req.Name) {
-		return nil, errors.New("verdifax: approver name is not valid UTF-8, so it could not be sent unchanged")
+		return nil, invalid("verdifax: approver name is not valid UTF-8, so it could not be sent unchanged")
 	}
 	publicKey, proof, proofErr := c.approverKeyAndProof(req)
 	if proofErr != nil {
@@ -374,7 +411,7 @@ func (c *Client) RevokeApprover(ctx context.Context, approverID int64) error {
 		return keyErr
 	}
 	if approverID <= 0 {
-		return errors.New("verdifax: approverID must be > 0")
+		return invalid("verdifax: approverID must be > 0")
 	}
 	return c.doRequest(ctx, "DELETE", fmt.Sprintf("%s/%d", accountApproversPath, approverID), nil, nil)
 }
@@ -405,7 +442,7 @@ func (c *Client) GetSignOffs(ctx context.Context, runID int64, opts *AccountRout
 		return nil, keyErr
 	}
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	path := fmt.Sprintf("/runs/%d/signoffs", runID)
 	if opts != nil && opts.AsOwner {

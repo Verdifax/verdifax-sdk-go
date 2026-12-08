@@ -22,8 +22,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -149,10 +152,10 @@ func newRequestSigner(key SigningKey) (*requestSigner, error) {
 	case ed25519.PrivateKeySize:
 		private = ed25519.NewKeyFromSeed(key[:ed25519.SeedSize])
 		if !bytes.Equal(private, key) {
-			return nil, errors.New("verdifax: SigningKey's public half does not match its private half")
+			return nil, invalid("verdifax: SigningKey's public half does not match its private half")
 		}
 	default:
-		return nil, fmt.Errorf("verdifax: SigningKey must be %d or %d bytes (got %d)",
+		return nil, invalidf("verdifax: SigningKey must be %d or %d bytes (got %d)",
 			ed25519.SeedSize, ed25519.PrivateKeySize, len(key))
 	}
 	return &requestSigner{key: private}, nil
@@ -181,7 +184,7 @@ func (s *requestSigner) sign(req *ExecuteRequest) (*signedEnvelope, error) {
 func (s *requestSigner) signTextAt(req *ExecuteRequest, signedAt, nonce string) (*signedEnvelope, error) {
 	unsigned := *req
 	unsigned.RequestSignature = nil
-	text, marshalErr := json.Marshal(&unsigned)
+	text, marshalErr := marshalSignedText(&unsigned)
 	if marshalErr != nil {
 		return nil, fmt.Errorf("verdifax: marshal signed request: %w", marshalErr)
 	}
@@ -303,10 +306,19 @@ func SignRequest(key SigningKey, req *ExecuteRequest, opts *SignRequestOptions) 
 		return nil, ErrSigningKeyRequired
 	}
 	if req == nil {
-		return nil, errors.New("verdifax: ExecuteRequest is required")
+		return nil, invalid("verdifax: ExecuteRequest is required")
+	}
+	if req.ProgramID == "" {
+		return nil, invalid("verdifax: program_id is required to sign a request")
+	}
+	if textErr := checkSignedText(req); textErr != nil {
+		return nil, textErr
 	}
 	if opts == nil {
 		opts = &SignRequestOptions{}
+	}
+	if zeroErr := refuseZeroBytes(map[string]string{"signed_at": opts.SignedAt, "nonce": opts.Nonce}); zeroErr != nil {
+		return nil, zeroErr
 	}
 	signedAt, nonce := opts.SignedAt, opts.Nonce
 	if signedAt == "" {
@@ -361,6 +373,11 @@ type preparedExecute struct {
 // With one it is the signed envelope, with a fresh signature. The job
 // block and the policy fields are checked first, on every path.
 func (c *Client) prepareExecute(req *ExecuteRequest) (*preparedExecute, error) {
+	if req.Payload != "" && req.PayloadText != "" {
+		// The server reads payload_text and drops payload, so a request
+		// with both would seal another payload than one of the two given.
+		return nil, invalid("verdifax: a request takes Payload OR PayloadText, not both")
+	}
 	prepared := withExecuteFlags(req)
 	job, jobErr := normalizeJob(req.Job)
 	if jobErr != nil {
@@ -373,6 +390,9 @@ func (c *Client) prepareExecute(req *ExecuteRequest) (*preparedExecute, error) {
 	signer := c.signer.Load()
 	if signer == nil {
 		return &preparedExecute{body: prepared}, nil
+	}
+	if textErr := checkSignedText(prepared); textErr != nil {
+		return nil, textErr
 	}
 	envelope, signErr := signer.sign(prepared)
 	if signErr != nil {
@@ -507,7 +527,126 @@ func (c *Client) AdminClearRequestKey(ctx context.Context, keyID int64) error {
 		return apiKeyErr
 	}
 	if keyID <= 0 {
-		return errors.New("verdifax: keyID must be > 0")
+		return invalid("verdifax: keyID must be > 0")
 	}
 	return c.doRequest(ctx, "DELETE", fmt.Sprintf("/admin/keys/%d/request-key", keyID), nil, nil)
+}
+
+// checkSignedText refuses a request that holds text with no exact JSON
+// form: invalid UTF-8 anywhere in it, which encoding/json would sign as
+// U+FFFD, and a zero byte in a field the version 1 preimage joins with
+// zero bytes. The server refuses neither on its own, so the client does.
+func checkSignedText(req *ExecuteRequest) error {
+	if path, bad := findInvalidUTF8(reflect.ValueOf(req), "request"); bad {
+		return invalidf("verdifax: %s is not valid UTF-8, so it cannot be signed as given", path)
+	}
+	return refuseZeroBytes(map[string]string{
+		"program_id": req.ProgramID, "route_id": req.RouteID, "registry_record_hash": req.RegistryRecordHash,
+	})
+}
+
+// checkPreimageText refuses a field that is not valid UTF-8, which has no
+// exact text form, or holds a zero byte, the separator of the preimages
+// joined with zero bytes. The Checked preimage builders use it.
+func checkPreimageText(fields map[string]string) error {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if !utf8.ValidString(fields[name]) {
+			return invalidf("verdifax: %s is not valid UTF-8, so it cannot be signed as given", name)
+		}
+	}
+	return refuseZeroBytes(fields)
+}
+
+// refuseZeroBytes refuses a field holding a zero byte: in a preimage
+// joined with zero bytes, it would let two inputs give one preimage.
+func refuseZeroBytes(fields map[string]string) error {
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.IndexByte(fields[name], 0) >= 0 {
+			return invalidf("verdifax: %s holds a zero byte, which the signed preimage uses as its separator", name)
+		}
+	}
+	return nil
+}
+
+// findInvalidUTF8 walks value and names the first text in it, a string,
+// a map key or a json.RawMessage, that is not valid UTF-8.
+func findInvalidUTF8(value reflect.Value, path string) (string, bool) {
+	switch value.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if value.IsNil() {
+			return "", false
+		}
+		return findInvalidUTF8(value.Elem(), path)
+	case reflect.String:
+		return path, !utf8.ValidString(value.String())
+	case reflect.Slice:
+		if value.Type() == reflect.TypeOf(json.RawMessage(nil)) {
+			return path, !utf8.Valid(value.Bytes())
+		}
+		if value.Type().Elem().Kind() == reflect.Uint8 {
+			return "", false
+		}
+		for i := range value.Len() {
+			if found, bad := findInvalidUTF8(value.Index(i), fmt.Sprintf("%s[%d]", path, i)); bad {
+				return found, true
+			}
+		}
+	case reflect.Array:
+		for i := range value.Len() {
+			if found, bad := findInvalidUTF8(value.Index(i), fmt.Sprintf("%s[%d]", path, i)); bad {
+				return found, true
+			}
+		}
+	case reflect.Map:
+		iter := value.MapRange()
+		for iter.Next() {
+			key := iter.Key()
+			name := fmt.Sprint(key.Interface())
+			if key.Kind() == reflect.String && !utf8.ValidString(key.String()) {
+				return path + " key", true
+			}
+			if found, bad := findInvalidUTF8(iter.Value(), path+"."+name); bad {
+				return found, true
+			}
+		}
+	case reflect.Struct:
+		for i := range value.NumField() {
+			field := value.Type().Field(i)
+			if !field.IsExported() {
+				continue
+			}
+			name := field.Name
+			if tag, _, _ := strings.Cut(field.Tag.Get("json"), ","); tag != "" && tag != "-" {
+				name = tag
+			}
+			if found, bad := findInvalidUTF8(value.Field(i), path+"."+name); bad {
+				return found, true
+			}
+		}
+	}
+	return "", false
+}
+
+// marshalSignedText is json.Marshal without HTML escaping, so <, > and &
+// are signed as the characters themselves, as the Python and Node SDKs
+// sign them. The server checks the signature against the exact text sent,
+// so either form verifies; one form keeps the SDKs alike.
+func marshalSignedText(value any) ([]byte, error) {
+	var out bytes.Buffer
+	encoder := json.NewEncoder(&out)
+	encoder.SetEscapeHTML(false)
+	if encodeErr := encoder.Encode(value); encodeErr != nil {
+		return nil, encodeErr
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }

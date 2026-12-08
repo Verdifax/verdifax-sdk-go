@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -41,6 +42,26 @@ func parityServer(t *testing.T, cfg Config, status int, body string) (*Client, *
 	return headerServer(t, cfg, status, body, nil)
 }
 
+// standInBatchAnswer gives a stand-in server's 200 answer to POST
+// /execute/batch one result per run at its own index, as the server does,
+// when the test's fixed body has no results of its own.
+func standInBatchAnswer(path string, status int, body string, request []byte) string {
+	if path != "/execute/batch" || status != http.StatusOK || strings.Contains(body, `"results"`) {
+		return body
+	}
+	var sent struct {
+		Runs []json.RawMessage `json:"runs"`
+	}
+	if json.Unmarshal(request, &sent) != nil {
+		return body
+	}
+	results := make([]string, len(sent.Runs))
+	for i := range sent.Runs {
+		results[i] = fmt.Sprintf(`{"index":%d,"ok":true}`, i)
+	}
+	return `{"ok":true,"results":[` + strings.Join(results, ",") + `]}`
+}
+
 // exportHeaders is what the server sends with a CSV export.
 func exportHeaders(total, truncated string) map[string]string {
 	return map[string]string{"X-Verdifax-Total": total, "X-Verdifax-Truncated": truncated}
@@ -60,7 +81,7 @@ func headerServer(t *testing.T, cfg Config, status int, body string, headers map
 			w.Header().Set(name, value)
 		}
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, body)
+		_, _ = io.WriteString(w, standInBatchAnswer(r.URL.Path, status, body, raw))
 	}))
 	t.Cleanup(srv.Close)
 	cfg.BaseURL = srv.URL

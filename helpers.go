@@ -8,7 +8,7 @@ package verdifax
 
 import (
 	"context"
-	"errors"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -106,10 +106,10 @@ func (c *Client) attestProviderResponse(
 	opts []ProviderOption,
 ) (*ExecuteResponse, error) {
 	if response == "" {
-		return nil, fmt.Errorf("verdifax: response is required for attestation")
+		return nil, invalidf("verdifax: response is required for attestation")
 	}
 	if !utf8.ValidString(prompt) || !utf8.ValidString(response) {
-		return nil, errors.New("verdifax: provider payload text is not valid UTF-8")
+		return nil, invalid("verdifax: provider payload text is not valid UTF-8")
 	}
 	options := providerOptions{}
 	for _, opt := range opts {
@@ -150,6 +150,19 @@ func FormatProviderPayload(provider, prompt, response string) string {
 	writeCanonicalString(&out, response)
 	out.WriteString(`}`)
 	return out.String()
+}
+
+// FormatProviderPayloadBytes is FormatProviderPayload with the response
+// given as bytes, the Python SDK's rule: bytes that are valid UTF-8 are
+// carried as their text, and any other bytes as "base64:" and their
+// standard base64, with padding. The Node and R SDKs take bytes the same
+// way. FormatProviderPayload is unchanged.
+func FormatProviderPayloadBytes(provider, prompt string, response []byte) string {
+	text := string(response)
+	if !utf8.Valid(response) {
+		text = "base64:" + base64.StdEncoding.EncodeToString(response)
+	}
+	return FormatProviderPayload(provider, prompt, text)
 }
 
 // writeCanonicalString writes s as a JSON string with only the escapes

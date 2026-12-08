@@ -12,9 +12,9 @@ package verdifax
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 const (
@@ -179,8 +179,8 @@ func (c *Client) CreateAccountKey(ctx context.Context, req *CreateAccountKeyRequ
 	if keyErr := c.requireAPIKey(); keyErr != nil {
 		return nil, keyErr
 	}
-	if req == nil || req.Name == "" {
-		return nil, errors.New("verdifax: name is required for CreateAccountKey")
+	if req == nil || strings.TrimSpace(req.Name) == "" {
+		return nil, invalid("verdifax: name is required for CreateAccountKey")
 	}
 	var sealed []string
 	if req.AllowedTools != nil {
@@ -220,7 +220,7 @@ func (c *Client) RevokeAccountKey(ctx context.Context, keyID int64) error {
 		return keyErr
 	}
 	if keyID <= 0 {
-		return errors.New("verdifax: keyID must be > 0")
+		return invalid("verdifax: keyID must be > 0")
 	}
 	return c.doRequest(ctx, "DELETE", fmt.Sprintf("%s/%d", accountKeysPath, keyID), nil, nil)
 }
@@ -261,6 +261,13 @@ func (c *Client) ClearAccountRequestKey(ctx context.Context) error {
 // account's keys made through Verdifax, not runs made elsewhere.
 func (c *Client) ListAccountRuns(ctx context.Context, params *ListRunsParams) ([]RunSummary, int64, error) {
 	return c.listRunsAt(ctx, accountRunsPath, params)
+}
+
+// ListAccountRunsPage fetches the same page as ListAccountRuns, and
+// returns it as the server sent it: Total is nil when the answer carries
+// no total.
+func (c *Client) ListAccountRunsPage(ctx context.Context, params *ListRunsParams) (*RunsPage, error) {
+	return c.listRunsPageAt(ctx, accountRunsPath, params)
 }
 
 // ExportAccountRuns lists what the server holds for every key in the
@@ -339,7 +346,7 @@ func (c *Client) AdminCreateAccount(ctx context.Context, req *AdminCreateAccount
 		return nil, keyErr
 	}
 	if req == nil || req.Name == "" {
-		return nil, errors.New("verdifax: name is required for AdminCreateAccount")
+		return nil, invalid("verdifax: name is required for AdminCreateAccount")
 	}
 	out := &AdminCreateAccountResponse{}
 	if createErr := c.doRequest(ctx, "POST", adminAccountsPath, req, out); createErr != nil {
@@ -381,7 +388,7 @@ func (c *Client) SetAccountTimeZone(ctx context.Context, timeZone string) (*Acco
 		return nil, keyErr
 	}
 	if len(timeZone) > 64 {
-		return nil, errors.New("verdifax: timeZone is longer than 64 characters")
+		return nil, invalid("verdifax: timeZone is longer than 64 characters")
 	}
 	out := &AccountTimeZone{}
 	if putErr := c.doRequest(ctx, "PUT", accountPath+"/time-zone", map[string]string{"time_zone": timeZone}, out); putErr != nil {

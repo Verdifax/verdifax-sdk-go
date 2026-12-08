@@ -3,7 +3,6 @@ package verdifax
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"strings"
 )
 
@@ -26,7 +25,7 @@ func sha256Hex(preimage string) string {
 
 func section0Hex64(value, name string) error {
 	if hexErr := ValidateHex64(value, name); hexErr != nil {
-		return fmt.Errorf("section0: %w", hexErr)
+		return invalidf("section0: %w", hexErr)
 	}
 	return nil
 }

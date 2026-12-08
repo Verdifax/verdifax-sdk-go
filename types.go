@@ -232,6 +232,9 @@ type VerifyResponse struct {
 	VerificationAt   string          `json:"verification_at"`
 	VerificationKind string          `json:"verification_kind"`
 	DCAEEngineHint   *DCAEEngineHint `json:"dcae_engine_hint,omitempty"`
+	// Reason is the server's reason when there is no verdict to give,
+	// such as a run that ended in a stage error.
+	Reason string `json:"reason,omitempty"`
 }
 
 // DCAEEngineHint surfaces the available DCAE engine version + path

@@ -29,6 +29,7 @@
 package verdifax
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -456,16 +457,47 @@ type WebhookDelivery struct {
 // SignalEventHash returns an event's hash: the hex SHA-256 of
 // verdifax.signal.v1, kind, entryHash, account, the decimal sequence and
 // previousHash, joined by single zero bytes. Nothing is sent.
+//
+// SignalEventHash makes no checks. SignalEventHashChecked makes the
+// checks the other SDKs make.
 func SignalEventHash(kind, entryHash, account string, sequence int64, previousHash string) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{signalForm, kind, entryHash, account,
 		strconv.FormatInt(sequence, 10), previousHash}, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
 
+// SignalEventHashChecked returns the hash SignalEventHash returns, after
+// the checks the Python, Node and R SDKs make. It returns a
+// *ValidationError, and no hash, when a field is not valid UTF-8 or holds
+// a zero byte, which would let two inputs give one hash; sequence is less
+// than 1; entryHash or previousHash is not 64 lowercase hex characters;
+// or account is not an account number such as account-7. A kind this
+// SDK does not know passes. SignalEventHash itself is unchanged.
+func SignalEventHashChecked(kind, entryHash, account string, sequence int64, previousHash string) (string, error) {
+	if textErr := checkPreimageText(map[string]string{
+		"kind": kind, "entry_hash": entryHash, "account": account, "previous_signal_hash": previousHash,
+	}); textErr != nil {
+		return "", textErr
+	}
+	if sequence < 1 {
+		return "", invalidf("verdifax: sequence must be 1 or more, got %d", sequence)
+	}
+	if entryErr := ValidateHex64(entryHash, "entry_hash"); entryErr != nil {
+		return "", entryErr
+	}
+	if previousErr := ValidateHex64(previousHash, "previous_signal_hash"); previousErr != nil {
+		return "", previousErr
+	}
+	if !accountLabelPattern.MatchString(account) {
+		return "", invalidf("verdifax: account must be an account number, for example account-7, got %q", account)
+	}
+	return SignalEventHash(kind, entryHash, account, sequence, previousHash), nil
+}
+
 // checkSignalWait refuses a wait the server would refuse.
 func checkSignalWait(wait time.Duration) error {
 	if wait < 0 || wait > maxSignalWait || wait%time.Second != 0 {
-		return fmt.Errorf("verdifax: wait must be a whole number of seconds from 0 to %d, got %v", int(maxSignalWait.Seconds()), wait)
+		return invalidf("verdifax: wait must be a whole number of seconds from 0 to %d, got %v", int(maxSignalWait.Seconds()), wait)
 	}
 	return nil
 }
@@ -474,10 +506,10 @@ func checkSignalWait(wait time.Duration) error {
 // would refuse.
 func signalsQuery(opts *GetSignalsOptions) (url.Values, error) {
 	if opts.After < 0 {
-		return nil, fmt.Errorf("verdifax: after must be a whole number of 0 or more, the last sequence read, got %d", opts.After)
+		return nil, invalidf("verdifax: after must be a whole number of 0 or more, the last sequence read, got %d", opts.After)
 	}
 	if opts.Limit < 0 || opts.Limit > maxSignalPageLimit {
-		return nil, fmt.Errorf("verdifax: limit must be 1 to %d, or 0 for the default, got %d", maxSignalPageLimit, opts.Limit)
+		return nil, invalidf("verdifax: limit must be 1 to %d, or 0 for the default, got %d", maxSignalPageLimit, opts.Limit)
 	}
 	if waitErr := checkSignalWait(opts.Wait); waitErr != nil {
 		return nil, waitErr
@@ -542,9 +574,37 @@ func (c *Client) GetSignals(ctx context.Context, opts *GetSignalsOptions) (*Sign
 		return nil, getErr
 	}
 	if out.Events == nil {
-		out.Events = []SignalEvent{}
+		// The server always sends an events list, [] when it is empty.
+		return nil, errors.New("verdifax: the feed page has no events list")
+	}
+	if out.Head != nil {
+		if headErr := checkFeedHead(out.Head); headErr != nil {
+			return nil, headErr
+		}
 	}
 	return out, nil
+}
+
+// checkFeedHead checks the shape of the head statement a feed page ends
+// with, as the Python SDK's feed_head does: verdifax-verify --signals
+// checks the statement itself against the feed and its anchor.
+func checkFeedHead(h *FeedHead) error {
+	anchor := bytes.TrimSpace(h.Anchor)
+	switch {
+	case h.Format != "verdifax.feed-head.v1":
+		return fmt.Errorf("verdifax: the feed page has a head that is not verdifax.feed-head.v1 (format %q)", h.Format)
+	case !accountLabelPattern.MatchString(h.Account):
+		return errors.New("verdifax: the feed page has a head with no usable account")
+	case h.Sequence <= 0:
+		return errors.New("verdifax: the feed page has a head with no usable sequence")
+	case !summaryHashPattern.MatchString(string(h.HeadHash)) || !summaryHashPattern.MatchString(string(h.HeadStatementHash)):
+		return errors.New("verdifax: the feed page has a head with no usable head_hash or head_statement_hash")
+	case h.StatedAt == "":
+		return errors.New("verdifax: the feed page has a head with no usable stated_at")
+	case len(anchor) > 0 && string(anchor) != "null" && anchor[0] != '{':
+		return errors.New("verdifax: the feed page has a head whose anchor is not an object")
+	}
+	return nil
 }
 
 // checkSignalPage refuses a page that would make a follower skip or
@@ -590,7 +650,7 @@ func (c *Client) FollowSignals(ctx context.Context, after int64, opts *FollowSig
 		return keyErr
 	}
 	if fn == nil {
-		return errors.New("verdifax: FollowSignals needs a handler")
+		return invalid("verdifax: FollowSignals needs a handler")
 	}
 	if opts == nil {
 		opts = &FollowSignalsOptions{}
@@ -666,10 +726,10 @@ func (c *Client) CreateFeedKey(ctx context.Context, name string, expiresAt *time
 	}
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" || len(trimmed) > maxFeedKeyNameBytes {
-		return nil, fmt.Errorf("verdifax: feed key name is required, at most %d bytes", maxFeedKeyNameBytes)
+		return nil, invalidf("verdifax: feed key name is required, at most %d bytes", maxFeedKeyNameBytes)
 	}
 	if !utf8.ValidString(name) {
-		return nil, errors.New("verdifax: feed key name is not valid UTF-8, so it could not be sent unchanged")
+		return nil, invalid("verdifax: feed key name is not valid UTF-8, so it could not be sent unchanged")
 	}
 	body := struct {
 		Name      string `json:"name"`
@@ -677,7 +737,7 @@ func (c *Client) CreateFeedKey(ctx context.Context, name string, expiresAt *time
 	}{Name: name}
 	if expiresAt != nil {
 		if expiresAt.IsZero() {
-			return nil, errors.New("verdifax: expiresAt is the zero time; pass nil for a key that does not expire")
+			return nil, invalid("verdifax: expiresAt is the zero time; pass nil for a key that does not expire")
 		}
 		body.ExpiresAt = expiresAt.UTC().Format(time.RFC3339)
 	}
@@ -696,7 +756,7 @@ func (c *Client) RevokeFeedKey(ctx context.Context, keyID int64) error {
 		return keyErr
 	}
 	if keyID <= 0 {
-		return errors.New("verdifax: keyID must be > 0")
+		return invalid("verdifax: keyID must be > 0")
 	}
 	return c.doRequest(ctx, "DELETE", fmt.Sprintf("%s/%d", accountFeedKeysPath, keyID), nil, nil)
 }
@@ -707,10 +767,10 @@ func checkWebhookTypes(types []string) error {
 	seen := map[string]bool{}
 	for _, kind := range types {
 		if !slices.Contains(signalKinds, kind) {
-			return fmt.Errorf("verdifax: webhook type %q is not a signal kind (%s)", kind, strings.Join(signalKinds, ", "))
+			return invalidf("verdifax: webhook type %q is not a signal kind (%s)", kind, strings.Join(signalKinds, ", "))
 		}
 		if seen[kind] {
-			return fmt.Errorf("verdifax: webhook type %q is named twice", kind)
+			return invalidf("verdifax: webhook type %q is named twice", kind)
 		}
 		seen[kind] = true
 	}
@@ -746,7 +806,7 @@ func (c *Client) CreateWebhook(ctx context.Context, webhookURL string, types []s
 		return nil, keyErr
 	}
 	if !strings.HasPrefix(webhookURL, webhookHTTPSPrefix) {
-		return nil, errors.New("verdifax: the webhook address must start with https://")
+		return nil, invalid("verdifax: the webhook address must start with https://")
 	}
 	if typesErr := checkWebhookTypes(types); typesErr != nil {
 		return nil, typesErr
@@ -825,7 +885,7 @@ func (c *Client) DeleteWebhook(ctx context.Context, webhookID int64, opts *Owner
 		return nil, keyErr
 	}
 	if webhookID <= 0 {
-		return nil, errors.New("verdifax: webhookID must be > 0")
+		return nil, invalid("verdifax: webhookID must be > 0")
 	}
 	signer, signerErr := c.ownerChangeSigner()
 	if signerErr != nil {
@@ -874,10 +934,10 @@ func (c *Client) ListWebhookDeliveries(ctx context.Context, webhookID int64, lim
 		return nil, keyErr
 	}
 	if webhookID <= 0 {
-		return nil, errors.New("verdifax: webhookID must be > 0")
+		return nil, invalid("verdifax: webhookID must be > 0")
 	}
 	if limit < 0 || limit > maxDeliveryLimit {
-		return nil, fmt.Errorf("verdifax: limit must be 1 to %d, or 0 for the default, got %d", maxDeliveryLimit, limit)
+		return nil, invalidf("verdifax: limit must be 1 to %d, or 0 for the default, got %d", maxDeliveryLimit, limit)
 	}
 	path := fmt.Sprintf("%s/%d/deliveries", accountWebhooksPath, webhookID)
 	if limit > 0 {
@@ -907,7 +967,7 @@ func (c *Client) GetFailureReceipt(ctx context.Context, runID int64) ([]byte, er
 		return nil, keyErr
 	}
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	return c.getRawBody(ctx, fmt.Sprintf("/runs/%d/failure-receipt", runID))
 }
@@ -924,33 +984,44 @@ func webhookHeader(headers http.Header, name string) []string {
 	return values
 }
 
-// oneWebhookHeader is the single value of the header name.
+// oneWebhookHeader is the single value of the header name. A header
+// given more than once with the same value is read once; two different
+// values are refused.
 func oneWebhookHeader(headers http.Header, name string) (string, error) {
 	values := webhookHeader(headers, name)
-	switch {
-	case len(values) == 0 || (len(values) == 1 && values[0] == ""):
+	for _, value := range values {
+		if value != values[0] {
+			return "", fmt.Errorf("verdifax: webhook: the %s header appears more than once with different values", name)
+		}
+	}
+	if len(values) == 0 || values[0] == "" {
 		return "", fmt.Errorf("verdifax: webhook: the %s header is missing", name)
-	case len(values) > 1:
-		return "", fmt.Errorf("verdifax: webhook: the %s header appears more than once", name)
 	}
 	return values[0], nil
 }
 
-// webhookSecretKey is the HMAC key in a whsec_ secret. The error never
-// holds the secret.
+// webhookSecretKey is the HMAC key in a whsec_ secret. The base64 may
+// omit its "=" padding. The error never holds the secret.
 func webhookSecretKey(secret string) ([]byte, error) {
 	if !strings.HasPrefix(secret, webhookSecretPrefix) {
-		return nil, errors.New("verdifax: webhook: the secret does not start with whsec_; pass the secret CreateWebhook returned")
+		return nil, invalid("verdifax: webhook: the secret does not start with whsec_; pass the secret CreateWebhook returned")
 	}
-	key, decodeErr := base64.StdEncoding.DecodeString(strings.TrimPrefix(secret, webhookSecretPrefix))
+	encoded := strings.TrimPrefix(secret, webhookSecretPrefix)
+	encoding := base64.StdEncoding
+	if !strings.Contains(encoded, "=") {
+		encoding = base64.RawStdEncoding
+	}
+	key, decodeErr := encoding.DecodeString(encoded)
 	if decodeErr != nil || len(key) == 0 {
-		return nil, errors.New("verdifax: webhook: the secret after whsec_ is not base64")
+		return nil, invalid("verdifax: webhook: the secret after whsec_ is not base64")
 	}
 	return key, nil
 }
 
 // checkWebhookTimestamp refuses a webhook-timestamp that is not whole
-// seconds since 1970, or is more than tolerance away from now.
+// seconds since 1970 in ASCII digits, does not fit an int64, or is more
+// than tolerance away from now. Leading zeros are allowed: the value is
+// read as its number.
 func checkWebhookTimestamp(timestamp string, tolerance time.Duration, now time.Time) error {
 	seconds, parseErr := strconv.ParseInt(timestamp, 10, 64)
 	if parseErr != nil || strings.TrimLeft(timestamp, "0123456789") != "" {
@@ -981,11 +1052,18 @@ func checkWebhookTimestamp(timestamp string, tolerance time.Duration, now time.T
 // zero now means the current time. The error says which check failed,
 // and never holds the secret. Nothing is sent.
 //
+// webhook-id or webhook-timestamp given more than once with the same
+// value is read once, and with two values is refused. webhook-signature
+// given on several lines is read as the lines joined with a space. The
+// timestamp is ASCII digits, leading zeros allowed, read as its number
+// and refused when it does not fit an int64; the signed content uses it
+// as received. The base64 after whsec_ may omit its padding.
+//
 // A delivery is a copy of an event in the pull feed, which is the record
 // with the public log.
 func VerifyWebhook(headers http.Header, body []byte, secret string, tolerance time.Duration, now time.Time) (*SignalEvent, error) {
 	if tolerance < 0 {
-		return nil, fmt.Errorf("verdifax: webhook: tolerance must be 0 or more, got %v", tolerance)
+		return nil, invalidf("verdifax: webhook: tolerance must be 0 or more, got %v", tolerance)
 	}
 	if tolerance == 0 {
 		tolerance = DefaultWebhookTolerance
@@ -1070,9 +1148,10 @@ func webhookBodyIDMatches(body []byte, id string) bool {
 // account's feed from its start, or a page that includes each run's
 // sign-offs, so a sign-off recorded later is seen. A run whose deletion, a
 // run.deleted event, is anywhere in events is left out: a deleted record
-// has nothing left to sign off. An entry that cannot be read, or a
-// run.sealed or run.deleted entry that names no run, a null entry
-// included, is an error.
+// has nothing left to sign off. A signoff.recorded event with no entry is
+// passed over. An entry that cannot be read, or a run.sealed or
+// run.deleted entry that names no run, a null entry included, is an
+// error.
 func PendingSignOffs(events []SignalEvent) ([]int64, error) {
 	var order []int64
 	required, deleted := map[int64]bool{}, map[int64]bool{}
@@ -1099,6 +1178,12 @@ func PendingSignOffs(events []SignalEvent) ([]int64, error) {
 				order = append(order, entry.RunID)
 			}
 		case SignalSignOffRecorded:
+			// A sign-off whose entry is not there, as for a deleted
+			// record's event, decides nothing: it is passed over, as the
+			// Python and Node SDKs pass it over.
+			if raw := bytes.TrimSpace(e.Data.Entry); len(raw) == 0 || string(raw) == "null" {
+				continue
+			}
 			var entry struct {
 				Decision string `json:"decision"`
 				Target   struct {

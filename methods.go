@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 )
 
 // ── Health + Version ────────────────────────────────────────────
@@ -77,13 +78,13 @@ func (c *Client) checkExecuteRequest(req *ExecuteRequest) error {
 		return keyErr
 	}
 	if req == nil {
-		return fmt.Errorf("verdifax: ExecuteRequest is required")
+		return invalidf("verdifax: ExecuteRequest is required")
 	}
 	if req.Payload == "" && req.PayloadText == "" {
-		return fmt.Errorf("verdifax: ExecuteRequest needs Payload or PayloadText")
+		return invalidf("verdifax: ExecuteRequest needs Payload or PayloadText")
 	}
 	if req.ProgramID == "" || req.RouteID == "" || req.RegistryRecordHash == "" {
-		return fmt.Errorf("verdifax: ProgramID, RouteID, and RegistryRecordHash are required")
+		return invalidf("verdifax: ProgramID, RouteID, and RegistryRecordHash are required")
 	}
 	if programErr := ValidateHex64(req.ProgramID, "program_id"); programErr != nil {
 		return programErr
@@ -99,14 +100,19 @@ func (c *Client) checkExecuteRequest(req *ExecuteRequest) error {
 
 // refuseCallerOriginHashes refuses the two fields the server computes.
 // The server refuses them on POST /execute and in each row of a batch.
+// The origin may be any map with string keys, such as map[string]string.
 func refuseCallerOriginHashes(substance map[string]any) error {
-	origin, hasOrigin := substance["origin"].(map[string]any)
-	if !hasOrigin {
+	origin := reflect.ValueOf(substance["origin"])
+	if origin.Kind() != reflect.Map || origin.Type().Key().Kind() != reflect.String {
 		return nil
 	}
 	for _, name := range []string{"source_ip_hash", "user_agent_hash"} {
-		if origin[name] != nil && origin[name] != "" {
-			return errors.New("verdifax: request_substance.origin.source_ip_hash and user_agent_hash are computed by the server and cannot be supplied")
+		value := origin.MapIndex(reflect.ValueOf(name).Convert(origin.Type().Key()))
+		if !value.IsValid() {
+			continue
+		}
+		if held := value.Interface(); held != nil && held != "" {
+			return invalid("verdifax: request_substance.origin.source_ip_hash and user_agent_hash are computed by the server and cannot be supplied")
 		}
 	}
 	return nil
@@ -150,7 +156,7 @@ func (c *Client) GetRun(ctx context.Context, runID int64) (*Run, error) {
 		return nil, err
 	}
 	if runID <= 0 {
-		return nil, fmt.Errorf("verdifax: runID must be > 0")
+		return nil, invalidf("verdifax: runID must be > 0")
 	}
 	out := &Run{}
 	if err := c.doRequest(ctx, "GET", fmt.Sprintf("/runs/%d", runID), nil, out); err != nil {
@@ -173,7 +179,7 @@ func (c *Client) VerifyRun(ctx context.Context, runID int64) (*VerifyResponse, e
 		return nil, err
 	}
 	if runID <= 0 {
-		return nil, fmt.Errorf("verdifax: runID must be > 0")
+		return nil, invalidf("verdifax: runID must be > 0")
 	}
 	out := &VerifyResponse{}
 	if err := c.doRequest(ctx, "GET", fmt.Sprintf("/runs/%d/verify", runID), nil, out); err != nil {

@@ -78,6 +78,7 @@ func main() {
 | `VerifyRun(ctx, id)` | `GET /runs/{id}/verify` | required |
 | `ListRuns(ctx, params)` | `GET /runs`. A value the server cannot read is a 400 `*APIError` unless `Lenient` is set; `SearchRunsParams`, `ListAttestationsParams` and `ListAccountRuns` take `Lenient` too | required |
 | `SearchRuns(ctx, params)` | `GET /runs/search` | required |
+| `ListRunsPage(ctx, params)`, `SearchRunsPage(ctx, params)` | The same pages as a `*RunsPage`, whose `Total` is nil when the answer carries no total; `ListRuns` and `SearchRuns` return 0 then | required |
 | `ExportRuns(ctx, params)` | `GET /runs/export` | required |
 | `ExportRunsCSV(ctx, params)` | `GET /runs/export?format=csv` | required |
 | `GetRunArtifacts(ctx, id)` | `GET /runs/{id}/artifacts` | required |
@@ -127,6 +128,7 @@ func main() {
 | `RotateAccountRequestKey(ctx, newKey)` | `POST /account/request-key` | owner |
 | `ClearAccountRequestKey(ctx)` | `DELETE /account/request-key` | owner |
 | `ListAccountRuns(ctx, params)` | `GET /account/runs` | owner |
+| `ListAccountRunsPage(ctx, params)` | The same page as a `*RunsPage`, whose `Total` is nil when the answer carries no total | owner |
 | `ExportAccountRuns(ctx, params)` | `GET /account/runs/export` | owner |
 | `ExportAccountRunsCSV(ctx, params)` | `GET /account/runs/export?format=csv` | owner |
 | `UploadAccountPolicy(ctx, document)` | `POST /account/policies` | owner |
@@ -169,7 +171,7 @@ func main() {
 
 `client.Job(jobID)` makes no request either. It returns the `Job` that `Step` runs on.
 
-These functions make no request: `CaptureEnvironment`, `FormatProviderPayload`, `SignRequest`, `RequestKeyRegistrationBody`, `RequestSignaturePreimage`, `PolicyActivationPreimage`, `PolicyActivationApproval`, `OwnerChangePreimage`, `SignOffPreimage`, `ApproverKeyProof`, `SignalEventHash`, `VerifyWebhook`, `WebhookValue`, `GenerateRequestKey`, `ValidateHex64`, `ValidateRouteID`, `DSEDispatchHash`, `DCAEClosureHash` and `CRESReceiptHash`. `RunStatuses` lists every run status the server uses.
+These functions make no request: `CaptureEnvironment`, `FormatProviderPayload`, `FormatProviderPayloadBytes`, `SignRequest`, `RequestKeyRegistrationBody`, `RequestSignaturePreimage`, `PolicyActivationPreimage`, `PolicyActivationApproval`, `OwnerChangePreimage`, `OwnerChangePreimageChecked`, `SignOffPreimage`, `SignOffPreimageChecked`, `ApproverKeyProof`, `SignalEventHash`, `SignalEventHashChecked`, `VerifyWebhook`, `WebhookValue`, `GenerateRequestKey`, `ValidateHex64`, `ValidateRouteID`, `DSEDispatchHash`, `DCAEClosureHash` and `CRESReceiptHash`. `RunStatuses` lists every run status the server uses. `OwnerChangePreimage`, `SignOffPreimage` and `SignalEventHash` make no checks; their `Checked` forms return the same bytes or hash, or an error for the input the Python, Node and R SDKs refuse, such as a zero byte in a field.
 
 `GetRunArtifacts`, `GetPublicBundle`, `GetPublicBundleByToken`, `GetPolicyHistory`, `GetSignOffHistory` and `GetFailureReceipt` return the exact JSON bytes the server sent, so you can save them and check them with `verdifax-verify`.
 
@@ -179,7 +181,7 @@ From 1.0, a breaking change needs a new major version.
 
 ## Settings
 
-`NewClient` takes a `Config`. `FromEnv()` reads the same settings from the environment.
+`NewClient` takes a `Config`. `FromEnv()` reads the same settings from the environment. `FromEnv(override)` takes one `Config` whose set fields beat the environment, as Python's `from_env` arguments do.
 
 | Setting | Config field | Environment variable | Default |
 | --- | --- | --- | --- |
@@ -190,7 +192,9 @@ From 1.0, a breaking change needs a new major version.
 | Retries | `MaxRetries` | `VERDIFAX_MAX_RETRIES` | 3 |
 | First retry delay | `RetryBaseDelay` | none | 200 ms |
 
-GET, HEAD and OPTIONS requests are retried after a network failure or an HTTP 429, 502, 503 or 504, with exponential backoff and full jitter. POST is never retried. In `Config`, set `MaxRetries` to a negative number to turn retries off; `VERDIFAX_MAX_RETRIES=0` also turns them off. A caller-supplied `HTTPClient` is used as it is, with no retries added.
+`Config.Timeout` covers every try of a request, retries and the pauses between them included. The Python, Node and R SDKs give each try its own timeout.
+
+GET, HEAD and OPTIONS requests are retried after a network failure or an HTTP 429, 502, 503 or 504, with exponential backoff and full jitter. An answer with a `Retry-After` header of whole seconds is never retried sooner: the next try waits at least that long, and when it is more than 60 seconds, or would pass the call's deadline, the answer is returned at once. When every try is spent, the last answer comes back as an `*APIError` with its status and message. `NewClient` refuses a negative `RetryBaseDelay`. POST is never retried. In `Config`, set `MaxRetries` to a negative number to turn retries off; `VERDIFAX_MAX_RETRIES=0` also turns them off. A caller-supplied `HTTPClient` is used as it is, with no retries added.
 
 ## Batch runs
 
@@ -272,6 +276,8 @@ fmt.Println(job.RecordHashes())
 Without `WithAfter`, a step follows the step run just before it through this `Job`, and the first step follows nothing. `WithAfter()` with no names starts another root step, which follows nothing. Naming a step this `Job` has no record for is refused before anything is sent. `WithExternalPrevious` names records from another account by hash.
 
 `RecordHashes` maps each step id to its record hash, refused and halted steps included. On a client with a `SigningKey`, `SignedRequests` maps each of those step ids to the exact text signed for it. When a step is refused or halted, `Step` records the receipt hash and the signed text from the error, then returns the same error `Attest` returns, with them in `APIError.RecordHash` and `APIError.SignedRequest`. A later step can name that step.
+
+A step whose run failed (a 422 that carries no stored deny, halt or attestation-gap receipt, whatever stage it names) is not recorded: the server gives the step back, so send it again under the same step id.
 
 A step that sealed nothing, such as a timeout or a 409, is not recorded and does not change the default `after`. If a successful response has no `record_hash`, `Step` uses its manifest hash. If it has neither, `Step` returns the response together with an error, so the map never silently gets a gap.
 
@@ -679,7 +685,7 @@ http.HandleFunc("/verdifax", func(w http.ResponseWriter, r *http.Request) {
 })
 ```
 
-`VerifyWebhook` follows the Standard Webhooks scheme. The secret is `whsec_` and base64. The signed content is `webhook-id`, a dot, `webhook-timestamp`, a dot and the raw body bytes, and any one of the `v1` signatures in `webhook-signature` may match, compared in constant time. It refuses a timestamp more than the tolerance from now in either direction; a tolerance of 0 means 5 minutes, and a zero time means now. Header names may be in any case. Its error says which check failed and never holds the secret.
+`VerifyWebhook` follows the Standard Webhooks scheme. The secret is `whsec_` and base64. The signed content is `webhook-id`, a dot, `webhook-timestamp`, a dot and the raw body bytes, and any one of the `v1` signatures in `webhook-signature` may match, compared in constant time. It refuses a timestamp more than the tolerance from now in either direction; a tolerance of 0 means 5 minutes, and a zero time means now. The timestamp is whole seconds in ASCII digits, leading zeros allowed, and must fit an int64. Header names may be in any case. `webhook-id` or `webhook-timestamp` given twice with the same value is read once, and with two values is refused; `webhook-signature` given on several lines is read as the lines joined with a space. The base64 after `whsec_` may omit its `=` padding. Its error says which check failed and never holds the secret.
 
 `CreateWebhook` refuses an address that does not start with `https://`, and a type that is not a signal kind (one of the `Signal` constants) or is named twice, before sending anything. The server checks the address too, and refuses one that is not https on a public host. An account holds at most ten subscriptions. `ListWebhooks` lists them without their secrets, `DeleteWebhook` ends one, and its undelivered events stay in the feed.
 
@@ -689,7 +695,7 @@ From verifier v0.35.0's server release on, a webhook is added and removed only w
 
 ## Provider helpers
 
-`AttestClaudeResponse` and `AttestOpenAIResponse` attest a prompt and response as one payload: canonical JSON, exactly `{"prompt":...,"provider":...,"response":...}` with sorted keys and no extra whitespace, UTF-8, with `provider` set to `anthropic` or `openai`. `FormatProviderPayload` builds that text. All four Verdifax SDKs produce the same bytes. A helper call from an earlier version used a different payload, so it gave a different hash for the same text; records already stored are not touched.
+`AttestClaudeResponse` and `AttestOpenAIResponse` attest a prompt and response as one payload: canonical JSON, exactly `{"prompt":...,"provider":...,"response":...}` with sorted keys and no extra whitespace, UTF-8, with `provider` set to `anthropic` or `openai`. `FormatProviderPayload` builds that text. `FormatProviderPayloadBytes` takes the response as bytes: valid UTF-8 is carried as its text, and other bytes as `base64:` and their standard base64, as the Python, Node and R SDKs do. All four Verdifax SDKs produce the same bytes. A helper call from an earlier version used a different payload, so it gave a different hash for the same text; records already stored are not touched.
 
 ```go
 run, err := client.AttestClaudeResponse(ctx, programID, routeID, recordHash,
@@ -705,7 +711,7 @@ Pass `verdifax.WithJob(link)` to place the response in a job. `RecordHash` and `
 
 ## Optional execute fields
 
-`ExecuteRequest` and `AttestRequest` accept `AttestedContext`, `ReproducibilityContext`, `RequestSubstance`, `AuthorizationChain`, `RegulatoryScaffolding` and `CausalGraph`, on `Execute`, `Attest`, `ExecuteBatch` and `VerifyDeterminism`. In a completed run's sealed record each is recorded as supplied, except the values the server observes itself (in `request_substance`, `latency.total_ms`, the authentication method and key, and the origin hashes it fills; in `regulatory_scaffolding`, empty data-residency regions it fills), and Verdifax does not check that what you declare is true. A refused or halted run's receipt holds none of these blocks, but its `receipt_context` seals the declared policy inputs (such as subject and object identifiers) when the policy names its author and its rules ran. The server defines the fields of each block, and refuses a field it does not define, there or anywhere in the request, with a 400 `*APIError` that names it. The SDK itself adds none. The client derives `attested` and `Declared` from the fields you provide. Leave out `origin.source_ip_hash` and `origin.user_agent_hash` in `RequestSubstance`: the server computes them. `Execute`, `Attest` and `VerifyDeterminism` refuse them before sending, and a batch row that sets them fails in `Results`.
+`ExecuteRequest` and `AttestRequest` accept `AttestedContext`, `ReproducibilityContext`, `RequestSubstance`, `AuthorizationChain`, `RegulatoryScaffolding` and `CausalGraph`, on `Execute`, `Attest`, `ExecuteBatch` and `VerifyDeterminism`. In a completed run's sealed record each is recorded as supplied, except the values the server observes itself (in `request_substance`, `latency.total_ms`, the authentication method and key, and the origin hashes it fills; in `regulatory_scaffolding`, empty data-residency regions it fills), and Verdifax does not check that what you declare is true. A refused or halted run's receipt holds none of these blocks, but its `receipt_context` seals the declared policy inputs (such as subject and object identifiers) when the policy names its author and its rules ran. The server defines the fields of each block, and refuses a field it does not define, there or anywhere in the request, with a 400 `*APIError` that names it. The SDK itself adds none. The client derives `attested` and `Declared` from the fields you provide. Leave out `origin.source_ip_hash` and `origin.user_agent_hash` in `RequestSubstance`: the server computes them. `Execute`, `Attest` and `VerifyDeterminism` refuse them before sending, and a batch row that sets them fails in `Results`. An `AttestedContext` key the server does not read, and a request that sets both `Payload` and `PayloadText`, are refused before sending on every path.
 
 They also accept `PolicyContext` and `ExpectedPolicyHash`, which the SDK checks before sending, as described under Policies.
 
@@ -718,6 +724,10 @@ They also accept `PolicyContext` and `ExpectedPolicyHash`, which the SDK checks 
 ## Determinism check
 
 `VerifyDeterminism` runs one payload twice on the server and compares the manifest hashes. `Deterministic` is true when both runs ended `ok` and the two hashes match. Both runs are recorded, with the status `probe`, or `stage_error` for a replay that sealed nothing or whose record could not be anchored on the probe's in-process ledger.
+
+## Errors
+
+An input the SDK refuses before sending anything, such as a malformed hash or a missing field, is a `*ValidationError`: fix the input and never retry it. A non-2xx answer is an `*AuthError` (401), a `*NotFoundError` (404) or an `*APIError`. Its `Message` is the body's `error`, then `message`, then `detail` text, or the raw body; `Body()` returns the whole body, so a caller can read fields such as `error_code`. On a 422 that refused or halted a run, `APIError.ErrorStage` names the stage. Use `errors.As` to tell them apart.
 
 ## Authentication
 

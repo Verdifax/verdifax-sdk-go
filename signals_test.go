@@ -308,10 +308,18 @@ func TestGetSignalsSendsThePlaceLimitAndWait(t *testing.T) {
 			t.Fatalf("entry = %s", event.Data.Entry)
 		}
 	}
-	empty, _ := parityServer(t, Config{}, 200, `{"events":null,"next_after":3,"newest":3}`)
+	empty, _ := parityServer(t, Config{}, 200, `{"events":[],"next_after":3,"newest":3}`)
 	page, getErr := empty.GetSignals(context.Background(), &GetSignalsOptions{After: 3})
 	if getErr != nil || page.Events == nil || len(page.Events) != 0 {
 		t.Fatalf("page = %+v, err = %v", page, getErr)
+	}
+	// The server always sends an events list; a page with none, or null,
+	// is refused as malformed (E-feed-15).
+	for _, body := range []string{`{"events":null,"next_after":3,"newest":3}`, `{"next_after":3,"newest":3}`} {
+		broken, _ := parityServer(t, Config{}, 200, body)
+		if page, getErr := broken.GetSignals(context.Background(), &GetSignalsOptions{After: 3}); getErr == nil {
+			t.Fatalf("%s: page = %+v", body, page)
+		}
 	}
 }
 

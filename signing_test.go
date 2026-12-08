@@ -82,6 +82,12 @@ type recorder struct {
 	bodies []wireBody
 }
 
+func (r *recorder) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.bodies)
+}
+
 func (r *recorder) last(t *testing.T) wireBody {
 	t.Helper()
 	r.mu.Lock()
@@ -114,7 +120,7 @@ func signingServer(t *testing.T, key SigningKey) (*Client, *recorder) {
 		rec.mu.Lock()
 		rec.bodies = append(rec.bodies, body)
 		rec.mu.Unlock()
-		_, _ = w.Write([]byte(`{"ok":true,"run_id":7,"public_key":"` + vectorPublicKey + `"}`))
+		_, _ = w.Write([]byte(standInBatchAnswer(r.URL.Path, http.StatusOK, `{"ok":true,"run_id":7,"public_key":"`+vectorPublicKey+`"}`, raw)))
 	}))
 	t.Cleanup(srv.Close)
 	c, err := NewClient(Config{BaseURL: srv.URL, APIKey: "k", SigningKey: key})
@@ -354,12 +360,9 @@ func TestProviderHelpersAcceptAJobLikeAttest(t *testing.T) {
 
 func TestSignatureCoversTheValuesAsDecoded(t *testing.T) {
 	for name, req := range map[string]*ExecuteRequest{
-		"non-ascii":          {PayloadText: "caf\u00e9 \u4e16\u754c \U0001f600"},
-		"html characters":    {PayloadText: "<a href=\"x\">&</a> \u2028"},
-		"invalid utf8":       {PayloadText: "bad \xff\xfe bytes \xc3"},
-		"text wins":          {PayloadText: "text", Payload: "aGVsbG8="},
-		"empty text":         {Payload: "aGVsbG8="},
-		"invalid in payload": {Payload: "\xffaGVsbG8="},
+		"non-ascii":       {PayloadText: "caf\u00e9 \u4e16\u754c \U0001f600"},
+		"html characters": {PayloadText: "<a href=\"x\">&</a> \u2028"},
+		"empty text":      {Payload: "aGVsbG8="},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, rec := signingServer(t, vectorSeed())
@@ -375,21 +378,33 @@ func TestSignatureCoversTheValuesAsDecoded(t *testing.T) {
 	}
 }
 
-// A batch row is not checked first, so its signature also has to cover
-// a route with invalid UTF-8 as the server decodes it.
-func TestBatchRowSignatureCoversTheRouteAsDecoded(t *testing.T) {
+// Text with no exact JSON form is refused before it is signed (E-sign-10),
+// and a request with both payload fields is refused (E-mpar-11), on Execute
+// and on a batch row, which is not checked first otherwise.
+func TestSignedRequestRefusesTextItCannotSignAsGiven(t *testing.T) {
+	for name, req := range map[string]*ExecuteRequest{
+		"invalid utf8":       {PayloadText: "bad \xff\xfe bytes \xc3"},
+		"text and payload":   {PayloadText: "text", Payload: "aGVsbG8="},
+		"invalid in payload": {Payload: "\xffaGVsbG8="},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, rec := signingServer(t, vectorSeed())
+			req.ProgramID, req.RegistryRecordHash, req.RouteID = vectorProgramID, vectorRegistry, vectorRouteID
+			var validation *ValidationError
+			if _, err := c.Execute(context.Background(), req); !errors.As(err, &validation) {
+				t.Fatalf("err = %v", err)
+			}
+			if rec.count() != 0 {
+				t.Fatal("the request was sent")
+			}
+		})
+	}
 	c, rec := signingServer(t, vectorSeed())
 	row := ExecuteRequest{PayloadText: "text", RouteID: "route-\xff", ProgramID: vectorProgramID, RegistryRecordHash: vectorRegistry}
-	if _, err := c.ExecuteBatch(context.Background(), []ExecuteRequest{row}); err != nil {
-		t.Fatal(err)
+	var validation *ValidationError
+	if _, err := c.ExecuteBatch(context.Background(), []ExecuteRequest{row}); !errors.As(err, &validation) || rec.count() != 0 {
+		t.Fatalf("err = %v", err)
 	}
-	var body struct {
-		Runs []wireBody `json:"runs"`
-	}
-	if decodeErr := json.Unmarshal([]byte(rec.last(t).Raw), &body); decodeErr != nil {
-		t.Fatal(decodeErr)
-	}
-	verifyWire(t, body.Runs[0], vectorPublic(t))
 }
 
 func TestNonceDiffersBetweenCalls(t *testing.T) {

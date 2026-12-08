@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Headers that carry the counts of a CSV export.
@@ -41,10 +42,21 @@ type SearchRunsParams struct {
 
 // SearchRuns fetches a page of the runs that match params, scoped to
 // the authenticated key. Returns summary records plus the total count
-// for pagination.
+// for pagination. An answer with no total gives 0; SearchRunsPage tells
+// that apart.
 func (c *Client) SearchRuns(ctx context.Context, params *SearchRunsParams) ([]RunSummary, int64, error) {
+	page, pageErr := c.SearchRunsPage(ctx, params)
+	if pageErr != nil {
+		return nil, 0, pageErr
+	}
+	return page.Runs, page.totalOrZero(), nil
+}
+
+// SearchRunsPage fetches the same page as SearchRuns, and returns it as
+// the server sent it: Total is nil when the answer carries no total.
+func (c *Client) SearchRunsPage(ctx context.Context, params *SearchRunsParams) (*RunsPage, error) {
 	if keyErr := c.requireAPIKey(); keyErr != nil {
-		return nil, 0, keyErr
+		return nil, keyErr
 	}
 	q := url.Values{}
 	if params != nil {
@@ -71,12 +83,12 @@ func (c *Client) SearchRuns(ctx context.Context, params *SearchRunsParams) ([]Ru
 	var out struct {
 		OK    bool         `json:"ok"`
 		Runs  []RunSummary `json:"runs"`
-		Total int64        `json:"total"`
+		Total *int64       `json:"total"`
 	}
 	if searchErr := c.doRequest(ctx, "GET", path, nil, &out); searchErr != nil {
-		return nil, 0, searchErr
+		return nil, searchErr
 	}
-	return out.Runs, out.Total, nil
+	return &RunsPage{Runs: out.Runs, Total: out.Total}, nil
 }
 
 // ExportRunsParams is the period for ExportRuns and ExportRunsCSV, as
@@ -214,7 +226,12 @@ func (c *Client) exportRunsCSVAt(ctx context.Context, route, jsonMethod string, 
 	if exportErr := c.doRequest(ctx, "GET", exportPath(route, params, "csv"), nil, &raw); exportErr != nil {
 		return nil, exportErr
 	}
-	total, totalErr := strconv.ParseInt(raw.Header.Get(headerExportTotal), 10, 64)
+	// The total is decimal digits only: a sign is refused, as Python does.
+	totalText := raw.Header.Get(headerExportTotal)
+	total, totalErr := strconv.ParseInt(totalText, 10, 64)
+	if totalErr == nil && strings.ContainsAny(totalText, "+-") {
+		totalErr = fmt.Errorf("verdifax: %s=%q is not decimal digits", headerExportTotal, totalText)
+	}
 	truncated, truncatedErr := strconv.ParseBool(raw.Header.Get(headerExportTruncated))
 	if totalErr != nil || truncatedErr != nil {
 		return nil, fmt.Errorf("verdifax: the server did not report %s and %s, so this CSV may be cut off; use %s instead",

@@ -2,7 +2,6 @@ package verdifax
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -36,18 +35,18 @@ var neverGrantedTools = map[string]string{
 // it sorted, as the server seals it.
 func checkAllowedTools(tools []string) ([]string, error) {
 	if len(tools) == 0 {
-		return nil, fmt.Errorf("verdifax: allowed_tools names no tool; name one or more, or leave it nil")
+		return nil, invalidf("verdifax: allowed_tools names no tool; name one or more, or leave it nil")
 	}
 	seen := map[string]bool{}
 	for _, tool := range tools {
 		if why, never := neverGrantedTools[tool]; never {
-			return nil, fmt.Errorf("verdifax: allowed_tools %q can never be granted: %s", tool, why)
+			return nil, invalidf("verdifax: allowed_tools %q can never be granted: %s", tool, why)
 		}
 		if !slices.Contains(grantableTools, tool) {
-			return nil, fmt.Errorf("verdifax: allowed_tools %q is not a tool; the names are %s", tool, strings.Join(grantableTools, ", "))
+			return nil, invalidf("verdifax: allowed_tools %q is not a tool; the names are %s", tool, strings.Join(grantableTools, ", "))
 		}
 		if seen[tool] {
-			return nil, fmt.Errorf("verdifax: allowed_tools names %q twice", tool)
+			return nil, invalidf("verdifax: allowed_tools names %q twice", tool)
 		}
 		seen[tool] = true
 	}

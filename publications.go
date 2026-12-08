@@ -3,7 +3,6 @@ package verdifax
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 )
 
@@ -111,7 +110,7 @@ func (c *Client) publication(ctx context.Context, runID int64, verb string) (*Pu
 		return nil, keyErr
 	}
 	if runID <= 0 {
-		return nil, errors.New("verdifax: runID must be > 0")
+		return nil, invalid("verdifax: runID must be > 0")
 	}
 	out := &PublicationResult{}
 	if postErr := c.doRequest(ctx, "POST", fmt.Sprintf("%s/runs/%d/%s", accountPath, runID, verb), nil, out); postErr != nil {
