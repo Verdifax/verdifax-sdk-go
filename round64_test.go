@@ -872,3 +872,52 @@ func TestRound64RecordsKeepTheirBytes(t *testing.T) {
 		t.Fatalf("built = %s", built)
 	}
 }
+
+// The hardware setting signs setting.hardware with its value, a value the
+// server refuses is refused before anything is sent, and GetAccount reads
+// the requirement and its source.
+func TestSetAccountSettingSignsTheHardwareSetting(t *testing.T) {
+	for _, value := range []string{HardwareRequired, HardwareNotRequired, "required:aws-sev-snp"} {
+		record := strings.Replace(strings.Replace(accountChangeAnswer, "setting.verdifax_deletion", "setting.hardware", 1),
+			`"value":"blocked"`, `"value":"`+value+`"`, 1)
+		c, seen, _ := ownerEchoServer(t, "PUT /account/settings/hardware", settingWrapper, record, nil)
+		if _, err := c.SetAccountSetting(context.Background(), AccountSettingHardware, value, nil); err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+		_, sig := ownerBody(t, (*seen)[1].Body, "owner_signature,value")
+		if !ownerSignatureVerifies(t, sig, "account-7", "setting.hardware", value) {
+			t.Fatalf("%s: the setting is not signed as setting.hardware", value)
+		}
+	}
+	c, seen, _ := ownerEchoServer(t, "PUT /account/settings/hardware", settingWrapper, accountChangeAnswer, nil)
+	for _, value := range []string{SettingAllowed, SettingBlocked, "", "Required", "required:", "required:gcp",
+		"required:aws-sev-snp,aws-sev-snp", "not_required:aws-sev-snp"} {
+		if _, err := c.SetAccountSetting(context.Background(), AccountSettingHardware, value, nil); err == nil {
+			t.Errorf("hardware value %q accepted", value)
+		}
+	}
+	if _, err := c.SetAccountSetting(context.Background(), AccountSettingOwnerReads, HardwareRequired, nil); err == nil {
+		t.Error("owner-reads accepted a hardware value")
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("a refused value was sent: %d requests", len(*seen))
+	}
+	var a Account
+	if err := json.Unmarshal([]byte(`{"hardware":{"value":"required","source":"default"}}`), &a); err != nil ||
+		a.Hardware == nil || a.Hardware.Value != HardwareRequired || a.Hardware.Source != "default" {
+		t.Fatalf("hardware reads %+v (%v)", a.Hardware, err)
+	}
+}
+
+func TestCheckHardwareSetting(t *testing.T) {
+	for _, value := range []string{HardwareRequired, HardwareNotRequired, "required:aws-sev-snp"} {
+		if err := CheckHardwareSetting(value); err != nil {
+			t.Fatalf("%q refused: %v", value, err)
+		}
+	}
+	for _, value := range []string{"", "allowed", "required:", "required:gcp", "required:aws-sev-snp,aws-sev-snp", "REQUIRED"} {
+		if err := CheckHardwareSetting(value); err == nil {
+			t.Fatalf("%q accepted", value)
+		}
+	}
+}

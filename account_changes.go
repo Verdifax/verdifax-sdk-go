@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,51 @@ const (
 // owner allows it.
 const AccountSettingOwnerReads = "owner-reads"
 
+// AccountSettingHardware is the owner's setting that decides whether the
+// account's runs must carry a verified hardware report. Its value is
+// HardwareRequired (a run whose hardware report fails halts with no record,
+// leaving only its sealed failure receipt), HardwareNotRequired (such a run seals without one, and its
+// record says so), or HardwareRequired + ":" + platforms, comma separated,
+// each once, from HardwarePlatforms (required, and only from those
+// platforms). Each run's record discloses the requirement it ran under.
+const AccountSettingHardware = "hardware"
+
+// HardwareRequired and HardwareNotRequired are the hardware setting's two
+// plain values.
+const (
+	HardwareRequired    = "required"
+	HardwareNotRequired = "not_required"
+)
+
+// HardwarePlatforms are the hardware platforms a hardware setting may
+// name: "aws-sev-snp" is AMD SEV-SNP on AWS.
+var HardwarePlatforms = []string{"aws-sev-snp"}
+
+// CheckHardwareSetting reports whether value is a hardware setting the
+// server takes: HardwareRequired, HardwareNotRequired, or
+// HardwareRequired + ":" and known platforms, comma separated, each once.
+func CheckHardwareSetting(value string) error {
+	if value == HardwareRequired || value == HardwareNotRequired {
+		return nil
+	}
+	list, ok := strings.CutPrefix(value, HardwareRequired+":")
+	if ok {
+		seen := map[string]bool{}
+		for _, p := range strings.Split(list, ",") {
+			if seen[p] || !slices.Contains(HardwarePlatforms, p) {
+				ok = false
+				break
+			}
+			seen[p] = true
+		}
+	}
+	if !ok {
+		return invalidf("verdifax: hardware value must be %q, %q or %q followed by %s, comma separated, each once (got %q)",
+			HardwareRequired, HardwareNotRequired, HardwareRequired+":", strings.Join(HardwarePlatforms, ", "), value)
+	}
+	return nil
+}
+
 // SettingAllowed and SettingBlocked are a setting's two values, as
 // SetAccountSetting takes them and Account reports them.
 const (
@@ -89,6 +135,7 @@ var settingChanges = map[string]string{
 	AccountSettingVerdifaxDeletion: "setting.verdifax_deletion",
 	AccountSettingVerdifaxStop:     "setting.verdifax_stop",
 	AccountSettingOwnerReads:       "setting.owner_reads",
+	AccountSettingHardware:         "setting.hardware",
 }
 
 // accountLabelPattern is an account number as records seal it.
@@ -446,9 +493,10 @@ func sealsOwnerSignature(got, sent *OwnerSignature, publicKey string) bool {
 
 // SetAccountSetting sets one of the owner's settings with PUT
 // /account/settings/{setting}: setting is AccountSettingOwnerReplacement,
-// AccountSettingVerdifaxDeletion, AccountSettingVerdifaxStop or
-// AccountSettingOwnerReads, and value
-// is SettingAllowed or SettingBlocked. Needs the owner key. While
+// AccountSettingVerdifaxDeletion, AccountSettingVerdifaxStop,
+// AccountSettingOwnerReads or AccountSettingHardware, and value
+// is SettingAllowed or SettingBlocked (for AccountSettingHardware, a value
+// CheckHardwareSetting accepts). Needs the owner key. While
 // AccountSettingVerdifaxStop is blocked, Verdifax cannot place its own
 // stop on the account (AdminStopAccount); the server accepts that setting
 // only while its round 64 release setting is on, and GetAccountStop
@@ -470,10 +518,14 @@ func (c *Client) SetAccountSetting(ctx context.Context, setting, value string, o
 	}
 	change, known := settingChanges[setting]
 	if !known {
-		return nil, invalidf("verdifax: setting must be %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
-			AccountSettingVerdifaxStop, AccountSettingOwnerReads, setting)
+		return nil, invalidf("verdifax: setting must be %q, %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
+			AccountSettingVerdifaxStop, AccountSettingOwnerReads, AccountSettingHardware, setting)
 	}
-	if value != SettingAllowed && value != SettingBlocked {
+	if setting == AccountSettingHardware {
+		if hwErr := CheckHardwareSetting(value); hwErr != nil {
+			return nil, hwErr
+		}
+	} else if value != SettingAllowed && value != SettingBlocked {
 		return nil, invalidf("verdifax: value must be %q or %q (got %q)", SettingAllowed, SettingBlocked, value)
 	}
 	signer, signerErr := c.ownerChangeSigner()

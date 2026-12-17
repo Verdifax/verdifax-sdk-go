@@ -53,6 +53,9 @@ type Account struct {
 	// OwnerReads is whether the owner key reads the account's records,
 	// SettingAllowed or SettingBlocked, set with SetAccountSetting.
 	OwnerReads string `json:"owner_reads,omitempty"`
+	// Hardware is the hardware requirement the account's runs run under,
+	// and where it comes from; nil from a server before it.
+	Hardware *HardwareRequirement `json:"hardware,omitempty"`
 
 	// MemberKeys and OwnerKeys count the account's keys that are not
 	// revoked.
@@ -395,4 +398,15 @@ func (c *Client) SetAccountTimeZone(ctx context.Context, timeZone string) (*Acco
 		return nil, putErr
 	}
 	return out, nil
+}
+
+// HardwareRequirement is the hardware requirement a run ran under, or an
+// account's runs run under. Value is a hardware setting
+// (CheckHardwareSetting). Source is "account" when the owner chose it with
+// SetAccountSetting, "default" when the owner has not (required on a
+// server with a hardware agent, not required on one without), or "server"
+// when the server requires hardware for every run.
+type HardwareRequirement struct {
+	Value  string `json:"value"`
+	Source string `json:"source"`
 }
