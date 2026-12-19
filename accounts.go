@@ -56,6 +56,11 @@ type Account struct {
 	// Hardware is the hardware requirement the account's runs run under,
 	// and where it comes from; nil from a server before it.
 	Hardware *HardwareRequirement `json:"hardware,omitempty"`
+	// SkipGapsAfterCleanHandoff is whether the account skips its restore
+	// gaps after a handoff that lost nothing (SettingAllowed), or gets
+	// them after every restore (SettingBlocked, the default); empty from a
+	// server before it.
+	SkipGapsAfterCleanHandoff string `json:"skip_gaps_after_clean_handoff,omitempty"`
 
 	// MemberKeys and OwnerKeys count the account's keys that are not
 	// revoked.

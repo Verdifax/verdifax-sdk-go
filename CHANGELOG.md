@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.21.0
+
+- **Restore-gap setting.** `SetAccountSetting(ctx, AccountSettingSkipGapsAfterCleanHandoff, value, opts)` sets whether the account skips its restore gaps after a handoff that lost nothing: the machine that stopped did so in order, and the restored database holds every place it had. `value` is `SettingBlocked` (the default: every chain gets its gap after every restore) or `SettingAllowed`. The owner key's request key signs `setting.skip_gaps_after_clean_handoff`, like the other settings.
+- `Account.SkipGapsAfterCleanHandoff` is `allowed` or `blocked`; `verdifax-verify` v0.49.0 and later knows the change.
+- The user agent is `verdifax-sdk-go/1.21.0`.
+
 ## 1.20.0
 
 - **Hardware setting.** `SetAccountSetting(ctx, AccountSettingHardware, value, opts)` sets whether the account's runs must carry a verified hardware report. `value` is `HardwareRequired` (a run whose hardware report fails halts with no record, leaving only its sealed failure receipt), `HardwareNotRequired` (such a run seals without one, and its record says so) or `"required:aws-sev-snp"` (required, and only from that platform). The owner key's request key signs `setting.hardware`, like the other settings. A value the server refuses is refused before sending; `CheckHardwareSetting` is the check, and `HardwarePlatforms` lists the platforms.

@@ -909,6 +909,35 @@ func TestSetAccountSettingSignsTheHardwareSetting(t *testing.T) {
 	}
 }
 
+// The restore-gap setting signs setting.skip_gaps_after_clean_handoff with
+// allowed or blocked, refuses any other value before sending, and
+// GetAccount reads it.
+func TestSetAccountSettingSignsTheRestoreGapSetting(t *testing.T) {
+	for _, value := range []string{SettingAllowed, SettingBlocked} {
+		record := strings.Replace(strings.Replace(accountChangeAnswer, "setting.verdifax_deletion", "setting.skip_gaps_after_clean_handoff", 1),
+			`"value":"blocked"`, `"value":"`+value+`"`, 1)
+		c, seen, _ := ownerEchoServer(t, "PUT /account/settings/skip-gaps-after-clean-handoff", settingWrapper, record, nil)
+		if _, err := c.SetAccountSetting(context.Background(), AccountSettingSkipGapsAfterCleanHandoff, value, nil); err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+		_, sig := ownerBody(t, (*seen)[1].Body, "owner_signature,value")
+		if !ownerSignatureVerifies(t, sig, "account-7", "setting.skip_gaps_after_clean_handoff", value) {
+			t.Fatalf("%s: the setting is not signed as setting.skip_gaps_after_clean_handoff", value)
+		}
+	}
+	c, seen, _ := ownerEchoServer(t, "PUT /account/settings/skip-gaps-after-clean-handoff", settingWrapper, accountChangeAnswer, nil)
+	if _, err := c.SetAccountSetting(context.Background(), AccountSettingSkipGapsAfterCleanHandoff, HardwareRequired, nil); err == nil {
+		t.Error("the restore-gap setting accepted a hardware value")
+	}
+	if len(*seen) != 0 {
+		t.Fatalf("a refused value was sent: %d requests", len(*seen))
+	}
+	var a Account
+	if err := json.Unmarshal([]byte(`{"skip_gaps_after_clean_handoff":"blocked"}`), &a); err != nil || a.SkipGapsAfterCleanHandoff != SettingBlocked {
+		t.Fatalf("the setting reads %q (%v)", a.SkipGapsAfterCleanHandoff, err)
+	}
+}
+
 func TestCheckHardwareSetting(t *testing.T) {
 	for _, value := range []string{HardwareRequired, HardwareNotRequired, "required:aws-sev-snp"} {
 		if err := CheckHardwareSetting(value); err != nil {

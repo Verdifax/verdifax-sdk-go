@@ -66,6 +66,14 @@ const AccountSettingOwnerReads = "owner-reads"
 // platforms). Each run's record discloses the requirement it ran under.
 const AccountSettingHardware = "hardware"
 
+// AccountSettingSkipGapsAfterCleanHandoff is the owner's setting that
+// decides whether the account skips its restore gaps after a handoff that
+// lost nothing: the machine that stopped did so in order, and the restored
+// database holds every place it had. It is SettingBlocked until the owner
+// allows it, so every chain of the account gets its gap after every
+// restore; while it is SettingAllowed, such a handoff seals none for it.
+const AccountSettingSkipGapsAfterCleanHandoff = "skip-gaps-after-clean-handoff"
+
 // HardwareRequired and HardwareNotRequired are the hardware setting's two
 // plain values.
 const (
@@ -131,11 +139,12 @@ const (
 
 // settingChanges maps each setting to the change its signature names.
 var settingChanges = map[string]string{
-	AccountSettingOwnerReplacement: "setting.owner_replacement",
-	AccountSettingVerdifaxDeletion: "setting.verdifax_deletion",
-	AccountSettingVerdifaxStop:     "setting.verdifax_stop",
-	AccountSettingOwnerReads:       "setting.owner_reads",
-	AccountSettingHardware:         "setting.hardware",
+	AccountSettingOwnerReplacement:          "setting.owner_replacement",
+	AccountSettingVerdifaxDeletion:          "setting.verdifax_deletion",
+	AccountSettingVerdifaxStop:              "setting.verdifax_stop",
+	AccountSettingOwnerReads:                "setting.owner_reads",
+	AccountSettingHardware:                  "setting.hardware",
+	AccountSettingSkipGapsAfterCleanHandoff: "setting.skip_gaps_after_clean_handoff",
 }
 
 // accountLabelPattern is an account number as records seal it.
@@ -494,7 +503,8 @@ func sealsOwnerSignature(got, sent *OwnerSignature, publicKey string) bool {
 // SetAccountSetting sets one of the owner's settings with PUT
 // /account/settings/{setting}: setting is AccountSettingOwnerReplacement,
 // AccountSettingVerdifaxDeletion, AccountSettingVerdifaxStop,
-// AccountSettingOwnerReads or AccountSettingHardware, and value
+// AccountSettingOwnerReads, AccountSettingHardware or
+// AccountSettingSkipGapsAfterCleanHandoff, and value
 // is SettingAllowed or SettingBlocked (for AccountSettingHardware, a value
 // CheckHardwareSetting accepts). Needs the owner key. While
 // AccountSettingVerdifaxStop is blocked, Verdifax cannot place its own
@@ -518,8 +528,8 @@ func (c *Client) SetAccountSetting(ctx context.Context, setting, value string, o
 	}
 	change, known := settingChanges[setting]
 	if !known {
-		return nil, invalidf("verdifax: setting must be %q, %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
-			AccountSettingVerdifaxStop, AccountSettingOwnerReads, AccountSettingHardware, setting)
+		return nil, invalidf("verdifax: setting must be %q, %q, %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
+			AccountSettingVerdifaxStop, AccountSettingOwnerReads, AccountSettingHardware, AccountSettingSkipGapsAfterCleanHandoff, setting)
 	}
 	if setting == AccountSettingHardware {
 		if hwErr := CheckHardwareSetting(value); hwErr != nil {
