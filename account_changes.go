@@ -74,6 +74,22 @@ const AccountSettingHardware = "hardware"
 // restore; while it is SettingAllowed, such a handoff seals none for it.
 const AccountSettingSkipGapsAfterCleanHandoff = "skip-gaps-after-clean-handoff"
 
+// AccountSettingProgramCheck is the owner's setting that decides whether a
+// run of the account must name an active record of its own program list
+// (RegisterAccountProgram) by its registry_record_hash. Its value is
+// ProgramCheckRequired (any other run is refused before transport, with no
+// record) or ProgramCheckNotRequired (a run takes its program as stated, and
+// its record says so). An account that has not chosen follows the server;
+// production's default is required.
+const AccountSettingProgramCheck = "program-check"
+
+// ProgramCheckRequired and ProgramCheckNotRequired are the program-check
+// setting's values.
+const (
+	ProgramCheckRequired    = "required"
+	ProgramCheckNotRequired = "not_required"
+)
+
 // HardwareRequired and HardwareNotRequired are the hardware setting's two
 // plain values.
 const (
@@ -145,6 +161,7 @@ var settingChanges = map[string]string{
 	AccountSettingOwnerReads:                "setting.owner_reads",
 	AccountSettingHardware:                  "setting.hardware",
 	AccountSettingSkipGapsAfterCleanHandoff: "setting.skip_gaps_after_clean_handoff",
+	AccountSettingProgramCheck:              "setting.program_check",
 }
 
 // accountLabelPattern is an account number as records seal it.
@@ -503,10 +520,11 @@ func sealsOwnerSignature(got, sent *OwnerSignature, publicKey string) bool {
 // SetAccountSetting sets one of the owner's settings with PUT
 // /account/settings/{setting}: setting is AccountSettingOwnerReplacement,
 // AccountSettingVerdifaxDeletion, AccountSettingVerdifaxStop,
-// AccountSettingOwnerReads, AccountSettingHardware or
-// AccountSettingSkipGapsAfterCleanHandoff, and value
+// AccountSettingOwnerReads, AccountSettingHardware,
+// AccountSettingSkipGapsAfterCleanHandoff or AccountSettingProgramCheck, and value
 // is SettingAllowed or SettingBlocked (for AccountSettingHardware, a value
-// CheckHardwareSetting accepts). Needs the owner key. While
+// CheckHardwareSetting accepts; for AccountSettingProgramCheck,
+// ProgramCheckRequired or ProgramCheckNotRequired). Needs the owner key. While
 // AccountSettingVerdifaxStop is blocked, Verdifax cannot place its own
 // stop on the account (AdminStopAccount); the server accepts that setting
 // only while its round 64 release setting is on, and GetAccountStop
@@ -528,10 +546,15 @@ func (c *Client) SetAccountSetting(ctx context.Context, setting, value string, o
 	}
 	change, known := settingChanges[setting]
 	if !known {
-		return nil, invalidf("verdifax: setting must be %q, %q, %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
-			AccountSettingVerdifaxStop, AccountSettingOwnerReads, AccountSettingHardware, AccountSettingSkipGapsAfterCleanHandoff, setting)
+		return nil, invalidf("verdifax: setting must be %q, %q, %q, %q, %q, %q or %q (got %q)", AccountSettingOwnerReplacement, AccountSettingVerdifaxDeletion,
+			AccountSettingVerdifaxStop, AccountSettingOwnerReads, AccountSettingHardware, AccountSettingSkipGapsAfterCleanHandoff,
+			AccountSettingProgramCheck, setting)
 	}
-	if setting == AccountSettingHardware {
+	if setting == AccountSettingProgramCheck {
+		if value != ProgramCheckRequired && value != ProgramCheckNotRequired {
+			return nil, invalidf("verdifax: program-check value must be %q or %q (got %q)", ProgramCheckRequired, ProgramCheckNotRequired, value)
+		}
+	} else if setting == AccountSettingHardware {
 		if hwErr := CheckHardwareSetting(value); hwErr != nil {
 			return nil, hwErr
 		}

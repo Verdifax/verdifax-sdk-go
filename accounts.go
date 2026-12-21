@@ -61,6 +61,9 @@ type Account struct {
 	// them after every restore (SettingBlocked, the default); empty from a
 	// server before it.
 	SkipGapsAfterCleanHandoff string `json:"skip_gaps_after_clean_handoff,omitempty"`
+	// ProgramCheck is the program check the account's runs run under, and
+	// where it comes from; nil from a server before it.
+	ProgramCheck *ProgramRequirement `json:"program_check,omitempty"`
 
 	// MemberKeys and OwnerKeys count the account's keys that are not
 	// revoked.
