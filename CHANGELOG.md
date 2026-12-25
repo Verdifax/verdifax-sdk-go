@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.23.0
+
+- **Rules at seal.** A `run.sealed` feed entry carries `rules_at_seal` only when the account's hardware requirement or program check changed, or the program record the run named was revoked, while the run was in flight. `RunSealedRecord.RulesAtSeal`, a `*RulesAtSeal`, reads it: `Hardware` (a `HardwareRequirement`) and `ProgramCheck` (a `ProgramRequirement`) are both present whenever the field is, each with `Value` and `Source` (`account`, `default` or `server`), and state the rules in force when the run was sealed; `ProgramRecord` is present only with the value `revoked`. The run's own record still states the rules it started with. `GetSignals` returns the entry as the exact bytes the server sent, as before. The shared vector `testdata/run-sealed-rules-at-seal-vector.json` is copied unchanged from the server's test data, and a test here reads it.
+- The user agent is `verdifax-sdk-go/1.23.0`.
+
 ## 1.22.0
 
 - **The account's own program list.** `RegisterAccountProgram(ctx, ProgramRecordInput{...}, opts)` adds a program record to the account's list, `RevokeAccountProgram(ctx, recordHash, opts)` revokes one and `ListAccountPrograms(ctx)` reads the list and the account's program check. The owner key's request key signs `program.registered` or `program.revoked` over the record's hash, which the client computes (`ProgramRecordHash`, the server's `registry.RecordHash`) and checks against the server's answer.

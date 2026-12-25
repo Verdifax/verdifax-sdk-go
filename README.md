@@ -618,6 +618,8 @@ Every control signal Verdifax recorded for the account is one event in the accou
 
 From the round 64 server release, an account that turns a feature on also sees `account.stopped` and `account.resumed` (an `AccountStopRecord`), `setup.changed` (a `SetupChangeRecord`: the request declared one setup and the watch saw another; it never says which model ran), `review.due` (a `PolicyReviewDueRecord`: the review date the policy declares passed while it was in force), `signoff.target_passed` and `signoff.refused` (a `SignOffRefusalRecord`). While the policy in force watches the setup, a `run.sealed` entry also carries `setup_hash`, the run's setup fingerprint, and a refused run's receipt context carries it too when the watch counts refused runs (`include_refused`). An account that turns nothing on sees nothing new. Each record keeps the exact bytes the server sent, and reading them needs the `verdifax-verify` release that reads them, named in the verifier's release notes. The SDK reads a feed holding a kind it does not know as it reads any other, and a webhook may name any of the kinds.
 
+A `run.sealed` entry carries `rules_at_seal` (`RunSealedRecord.RulesAtSeal`) only when the account's hardware requirement or program check changed, or the program record the run named was revoked, while the run was in flight. Its `hardware` and `program_check`, each a value and its source (`account`, `default` or `server`), state the rules in force when the run was sealed, its `program_record` is present only with the value `revoked`, and the run's own record still states the rules it started with.
+
 A feed key reads the feed and nothing else. The owner key creates one with `CreateFeedKey` and revokes it with `RevokeFeedKey`.
 
 ```go

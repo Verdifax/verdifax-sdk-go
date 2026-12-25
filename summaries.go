@@ -529,12 +529,26 @@ func (r SignOffTargetPassedRecord) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields(r))
 }
 
+// RulesAtSeal is the account's rules in force when a run was sealed, as a
+// run.sealed entry carries them in rules_at_seal. Hardware and ProgramCheck
+// are both present whenever the field is, each with its value and its source
+// (account, default or server). ProgramRecord is present only with the value
+// "revoked": the program record the run named was revoked while the run was
+// in flight. The run's own record still states the rules it started with.
+type RulesAtSeal struct {
+	Hardware      HardwareRequirement `json:"hardware"`
+	ProgramCheck  ProgramRequirement  `json:"program_check"`
+	ProgramRecord string              `json:"program_record,omitempty"`
+}
+
 // RunSealedRecord is verdifax.run-sealed.v1, the entry of a run.sealed
 // event: one successful run of the account. SetupHash is present only while
 // the policy in force watches the setup, and SignOffTarget only when the
 // rule that allowed the run requires a sign-off and its policy asks for the
-// target to be sealed in the result. It marshals as the exact bytes the
-// server sent.
+// target to be sealed in the result. RulesAtSeal is present only when the
+// account's hardware requirement or program check changed, or the program
+// record the run named was revoked, while the run was in flight. The record
+// marshals as the exact bytes the server sent.
 type RunSealedRecord struct {
 	Format          string        `json:"format"`
 	RunID           int64         `json:"run_id"`
@@ -546,6 +560,7 @@ type RunSealedRecord struct {
 	SignOffRequired bool          `json:"signoff_required,omitempty"`
 	SetupHash       Hex64         `json:"setup_hash,omitempty"`
 	SignOffTarget   *SealedTarget `json:"signoff_target,omitempty"`
+	RulesAtSeal     *RulesAtSeal  `json:"rules_at_seal,omitempty"`
 	RunSealedHash   Hex64         `json:"run_sealed_hash"`
 
 	// Anchor is the public-log anchor as the exact JSON bytes the server

@@ -13,6 +13,15 @@ import "encoding/json"
 // fingerprint, only while the policy in force watches the setup (and, for a
 // receipt, counts refused runs); a record sealed without a watch is as
 // before. Decode SignalData.Entry to read it.
+//
+// A run.sealed entry carries rules_at_seal only when the account's hardware
+// requirement or program check changed, or the program record the run named
+// was revoked, while the run was in flight. Its hardware and program_check
+// are both present whenever the field is, each with a value and a source
+// (account, default or server), and state the rules in force when the run
+// was sealed; its program_record is present only with the value revoked. The
+// run's own record still states the rules it started with. Decode
+// SignalData.Entry into a RunSealedRecord to read it as RulesAtSeal.
 
 // SetupFacts are a run's setup facts as a setup change states them, each
 // group under who stated it.
