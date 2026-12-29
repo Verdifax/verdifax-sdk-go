@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.23.1
+
+- **Text only.** Every call behaves as in 1.23.0. This release corrects the README and the reference text for what the server does today.
+- **Program check refusal.** A run the account's program check refuses is refused before transport, leaving only its sealed deny receipt: a `run.refused` event in the feed, whose deny receipt has `fired_rule_id` `program_check`. The text no longer says such a run leaves no record.
+- **A refused step sent again.** A job step the program check refused may be sent again under the same step id while no other step follows it. `Job.Step` then records the later run under that step id, and `verdifax-verify --job` v0.52.0 and later lists the refusal as a blocked attempt.
+- **Rules in force at the seal.** The receipt of a refused, halted or failed run may carry `rules_at_seal` too, under the same condition as a `run.sealed` entry, in its `receipt_context`.
+- **Hardware requirement.** A determinism check takes no hardware report, whatever the requirement, and its records disclose no hardware requirement.
+- **Program hardware class.** `SEV_SNP_VM` means the program runs only on a server that can make hardware reports; whether a run must carry a verified one is the account's hardware requirement. The text no longer says a run of such a program must carry one.
+- The user agent is `verdifax-sdk-go/1.23.1`.
+
 ## 1.23.0
 
 - **Rules at seal.** A `run.sealed` feed entry carries `rules_at_seal` only when the account's hardware requirement or program check changed, or the program record the run named was revoked, while the run was in flight. `RunSealedRecord.RulesAtSeal`, a `*RulesAtSeal`, reads it: `Hardware` (a `HardwareRequirement`) and `ProgramCheck` (a `ProgramRequirement`) are both present whenever the field is, each with `Value` and `Source` (`account`, `default` or `server`), and state the rules in force when the run was sealed; `ProgramRecord` is present only with the value `revoked`. The run's own record still states the rules it started with. `GetSignals` returns the entry as the exact bytes the server sent, as before. The shared vector `testdata/run-sealed-rules-at-seal-vector.json` is copied unchanged from the server's test data, and a test here reads it.

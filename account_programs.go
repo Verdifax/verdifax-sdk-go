@@ -26,8 +26,9 @@ const (
 	programMaxRouteBytes      = 200
 )
 
-// The hardware classes a program record may name. HardwareClassSevSnp: a
-// run of the program must carry a verified hardware report.
+// The hardware classes a program record may name. HardwareClassSevSnp: the
+// program runs only on a server that can make hardware reports; whether a
+// run must carry a verified one is the account's hardware requirement.
 // HardwareClassNoneDevelopment: a run may run with or without hardware.
 // HardwareClassTPM2 is registered but refused at run time until it is
 // attestable.

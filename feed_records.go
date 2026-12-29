@@ -20,7 +20,9 @@ import "encoding/json"
 // are both present whenever the field is, each with a value and a source
 // (account, default or server), and state the rules in force when the run
 // was sealed; its program_record is present only with the value revoked. The
-// run's own record still states the rules it started with. Decode
+// run's own record still states the rules it started with. From verifier
+// v0.52.0's server release on, the receipt of a refused, halted or failed run
+// carries rules_at_seal the same way, in its receipt_context. Decode
 // SignalData.Entry into a RunSealedRecord to read it as RulesAtSeal.
 
 // SetupFacts are a run's setup facts as a setup change states them, each

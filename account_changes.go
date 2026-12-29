@@ -63,7 +63,9 @@ const AccountSettingOwnerReads = "owner-reads"
 // leaving only its sealed failure receipt), HardwareNotRequired (such a run seals without one, and its
 // record says so), or HardwareRequired + ":" + platforms, comma separated,
 // each once, from HardwarePlatforms (required, and only from those
-// platforms). Each run's record discloses the requirement it ran under.
+// platforms). Each run's record discloses the requirement it ran under. A
+// determinism check is the exception: it takes no hardware report, whatever
+// the requirement, and its records disclose no hardware requirement.
 const AccountSettingHardware = "hardware"
 
 // AccountSettingSkipGapsAfterCleanHandoff is the owner's setting that
@@ -77,9 +79,10 @@ const AccountSettingSkipGapsAfterCleanHandoff = "skip-gaps-after-clean-handoff"
 // AccountSettingProgramCheck is the owner's setting that decides whether a
 // run of the account must name an active record of its own program list
 // (RegisterAccountProgram) by its registry_record_hash. Its value is
-// ProgramCheckRequired (any other run is refused before transport, with no
-// record) or ProgramCheckNotRequired (a run takes its program as stated, and
-// its record says so). An account that has not chosen follows the server;
+// ProgramCheckRequired (any other run is refused before transport, leaving
+// only its sealed deny receipt) or ProgramCheckNotRequired (a run takes its
+// program as stated, and its record says so). An account that has not chosen
+// follows the server;
 // production's default is required.
 const AccountSettingProgramCheck = "program-check"
 

@@ -174,6 +174,10 @@ func WithFinal() StepOption {
 // attestation-gap receipt, whatever stage it names) is not recorded: the
 // server gives the step back, so send it again under the same step id.
 //
+// A step the account's program check refused is recorded as any refused
+// step is, and may also be sent again under the same step id while no other
+// step follows it; the later run then takes its place in the map.
+//
 // A step that sealed nothing, such as a timeout, a 409 or one refused for
 // its signature, is not in the map and does not change the default
 // WithAfter. WithAfter naming a step that is not in the map is refused

@@ -413,7 +413,8 @@ func (c *Client) SetAccountTimeZone(ctx context.Context, timeZone string) (*Acco
 // (CheckHardwareSetting). Source is "account" when the owner chose it with
 // SetAccountSetting, "default" when the owner has not (required on a
 // server with a hardware agent, not required on one without), or "server"
-// when the server requires hardware for every run.
+// when the server requires hardware for every run except a determinism
+// check.
 type HardwareRequirement struct {
 	Value  string `json:"value"`
 	Source string `json:"source"`

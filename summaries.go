@@ -530,7 +530,9 @@ func (r SignOffTargetPassedRecord) MarshalJSON() ([]byte, error) {
 }
 
 // RulesAtSeal is the account's rules in force when a run was sealed, as a
-// run.sealed entry carries them in rules_at_seal. Hardware and ProgramCheck
+// run.sealed entry carries them in rules_at_seal, and as the receipt of a
+// refused, halted or failed run carries them in its receipt_context from
+// verifier v0.52.0's server release on. Hardware and ProgramCheck
 // are both present whenever the field is, each with its value and its source
 // (account, default or server). ProgramRecord is present only with the value
 // "revoked": the program record the run named was revoked while the run was
@@ -547,7 +549,9 @@ type RulesAtSeal struct {
 // rule that allowed the run requires a sign-off and its policy asks for the
 // target to be sealed in the result. RulesAtSeal is present only when the
 // account's hardware requirement or program check changed, or the program
-// record the run named was revoked, while the run was in flight. The record
+// record the run named was revoked, while the run was in flight; from
+// verifier v0.52.0's server release on, the receipt of a refused, halted or
+// failed run may carry the same field in its receipt_context. The record
 // marshals as the exact bytes the server sent.
 type RunSealedRecord struct {
 	Format          string        `json:"format"`
