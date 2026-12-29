@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.23.2
+
+- **Text only.** Every call behaves as in 1.23.1.
+- **Package description.** The package documentation now says what Verdifax does in the words of the public pages: it seals an AI decision into a record that a third party can check offline against the public Sigstore Rekor log. The earlier sentence made a legal claim Verdifax does not make anywhere else.
+- **Verifier name.** The package documentation and `VerifyRun` now name the verifier by its real name, `verdifax-verify`.
+- The user agent is `verdifax-sdk-go/1.23.2`.
+
 ## 1.23.1
 
 - **Text only.** Every call behaves as in 1.23.0. This release corrects the README and the reference text for what the server does today.

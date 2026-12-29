@@ -1,11 +1,12 @@
 // Package verdifax is the official Go SDK for the Verdifax
 // orchestrator REST API.
 //
-// Verdifax converts any digital action into a cryptographically
-// sealed, hardware-verified, and legally admissible fact. This
-// SDK wraps the orchestrator's HTTP surface with Go idioms so
-// applications can attest decisions, verify sealed manifests, and
-// fetch audit artifacts without hand-rolling JSON marshalling.
+// Verdifax seals an AI decision into a record that a third party
+// can check offline against the public Sigstore Rekor log with the
+// open-source verifier, verdifax-verify. This SDK wraps the
+// orchestrator's HTTP surface with Go idioms so applications can
+// attest decisions, verify sealed manifests, and fetch audit
+// artifacts without hand-rolling JSON marshalling.
 //
 // # Quickstart
 //
@@ -164,6 +165,6 @@
 // # Trust model
 //
 // The SDK only mediates HTTP I/O, it does NOT verify sealed
-// manifests on its own. Use the verdifax-pepg-verify CLI (or its
+// manifests on its own. Use the verdifax-verify CLI (or its
 // Go library form once published) for offline verification.
 package verdifax

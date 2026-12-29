@@ -172,7 +172,7 @@ func (c *Client) GetRun(ctx context.Context, runID int64) (*Run, error) {
 //
 // Use this for orchestrator-mediated verification. For offline
 // verification with no Verdifax dependency, use the
-// verdifax-pepg-verify CLI (signed binary distributed via
+// verdifax-verify CLI (signed binary distributed via
 // GitHub Releases).
 func (c *Client) VerifyRun(ctx context.Context, runID int64) (*VerifyResponse, error) {
 	if err := c.requireAPIKey(); err != nil {
