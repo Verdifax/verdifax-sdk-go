@@ -18,7 +18,8 @@ import (
 // runs already in progress finish and the stop record counts them. A stop
 // never revokes or changes a key. Each stop and each lift is sealed in the
 // account's feed, account.stopped or account.resumed, as an
-// AccountStopRecord, which needs verdifax-verify v0.38.0. The shared vector
+// AccountStopRecord, which verdifax-verify reads since v0.38.0 (use its
+// latest release). The shared vector
 // testdata/sdk-account-stop-vector.json fixes what every SDK signs.
 
 // A stop's two actions, and its scope choices: sign-offs on results already

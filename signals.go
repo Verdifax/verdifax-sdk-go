@@ -111,7 +111,7 @@ const (
 
 	// The round 64 kinds, each emitted only for an account that turned its
 	// feature on, and only by a server whose round 64 release setting is
-	// on. Reading one needs verdifax-verify v0.38.0.
+	// on. verdifax-verify reads them since v0.38.0; use its latest release.
 	//
 	// SignalAccountStopped and SignalAccountResumed: the owner or Verdifax
 	// placed, or lifted, its own stop on the account; the entry is an

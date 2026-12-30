@@ -325,8 +325,9 @@ type RunDeletion struct {
 }
 
 // DeletedJobLinks are a deleted job step's own links, as its job link held
-// them: the records it followed, its links to other accounts' records, and
-// whether it was the job's final step.
+// them: the records it followed, its links to other accounts' records,
+// whether it was the job's final step and, when its step was sent again
+// after a program refusal, that refusal's hash.
 type DeletedJobLinks struct {
 	// PreviousRecordHashes are the record hashes of the steps it
 	// followed, sorted and distinct, at most 64.
@@ -338,6 +339,11 @@ type DeletedJobLinks struct {
 
 	// Final is true when the step closed its job.
 	Final bool `json:"final,omitempty"`
+
+	// BlockedAttemptHash is the receipt hash of the program refusal the
+	// deleted step was sent again after, as the server sealed it in the
+	// step's job block; empty when the step was not sent again after one.
+	BlockedAttemptHash string `json:"blocked_attempt_hash,omitempty"`
 }
 
 // UnmarshalJSON decodes a run deletion and keeps its exact bytes.

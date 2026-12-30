@@ -17,6 +17,10 @@ import (
 	"sync"
 )
 
+// blockedAttemptField is the field of a sealed job block that only the
+// server states: the refusal a step was sent again after.
+const blockedAttemptField = "blocked_attempt_hash"
+
 // jobNamePattern is the form of a job_id or a step_id.
 var jobNamePattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
@@ -27,6 +31,13 @@ var jobNamePattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 // SDK sorts both lists and removes repeats, leaves out an empty list and
 // leaves out Final when false. A record hash is the manifest hash of a
 // completed run, or the receipt hash of a refused or halted run.
+//
+// These are the fields a request sends. The job block a run seals may hold
+// one more, blocked_attempt_hash: when a step is sent again after the
+// account's program check refused it, the server writes the refusal's
+// receipt hash there, so the refusal cannot be left out of the job. Only the
+// server states it. A JobLink read from JSON that carries it is refused, and
+// so is a request that sends it.
 type JobLink struct {
 	JobID                string   `json:"job_id"`
 	StepID               string   `json:"step_id"`
@@ -47,6 +58,9 @@ func (j *JobLink) UnmarshalJSON(data []byte) error {
 		if string(value) == "null" {
 			return invalidf("verdifax: job block: %s is null", name)
 		}
+	}
+	if _, stated := fields[blockedAttemptField]; stated {
+		return invalidf("verdifax: job block: %s is stated by the server when a refused step is sent again, and cannot be sent", blockedAttemptField)
 	}
 	type fieldsOnly JobLink
 	decoded := fieldsOnly{}

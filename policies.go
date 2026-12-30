@@ -166,8 +166,9 @@ type PolicyContext struct {
 	// and an optional keyed reference (HMACSHA256Reference). Verdifax seals
 	// the declaration as made, in the policy inputs and in its own data_use
 	// field of the run's record or receipt, and a rule's data_use condition
-	// can test it. Verdifax does not check it. It needs verdifax-verify
-	// v0.38.0 to verify, and a server whose round 64 release setting is on.
+	// can test it. Verdifax does not check it. verdifax-verify reads it
+	// since v0.38.0 (use its latest release), and the server accepts it
+	// while its round 64 release setting is on.
 	DataUse *DataUse `json:"data_use,omitempty"`
 }
 

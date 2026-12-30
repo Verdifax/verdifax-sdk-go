@@ -630,3 +630,24 @@ func TestJobOnAnUnsignedClientKeepsNoSignedText(t *testing.T) {
 		t.Fatalf("signed = %v, hashes = %v", got, job.RecordHashes())
 	}
 }
+
+// The server states blocked_attempt_hash when a refused step is sent again
+// (verifier v0.53.0's server release). A job block read from JSON that
+// carries it is refused, with a message that says why, so a sealed job block
+// copied into a request never reaches the server.
+func TestJobBlockFromJSONRefusesTheServersOwnField(t *testing.T) {
+	text := `{"job_id":"j","step_id":"s","blocked_attempt_hash":"` + strings.Repeat("a", 64) + `"}`
+	link := JobLink{}
+	err := json.Unmarshal([]byte(text), &link)
+	if err == nil || !strings.Contains(err.Error(), "stated by the server") {
+		t.Fatalf("a job block with blocked_attempt_hash: %v, read as %+v", err, link)
+	}
+	request := ExecuteRequest{}
+	if err := json.Unmarshal([]byte(`{"job":`+text+`}`), &request); err == nil {
+		t.Fatalf("accepted inside a request as %+v", request.Job)
+	}
+	// The form a signature signs has no place for it.
+	if got := len((&JobLink{JobID: "j", StepID: "s"}).preimageFields()); got != 6 {
+		t.Fatalf("the signed form of a job block has %d fields, want 6", got)
+	}
+}

@@ -1001,3 +1001,20 @@ func TestRunDeletionReadsADeletedStepsJobLinks(t *testing.T) {
 		t.Fatalf("a tombstone without links marshals as %s, %v", plain, plainErr)
 	}
 }
+
+// A deleted step that was sent again after a program refusal keeps the
+// refusal's hash in its tombstone (verifier v0.53.0's server release).
+func TestRunDeletionReadsTheBlockedAttemptOfADeletedStep(t *testing.T) {
+	refusal := strings.Repeat("9", 64)
+	sealed := jobStepTombstone(`{"ends":"record","blocked_attempt_hash":"` + refusal + `"}`)
+	var d RunDeletion
+	if err := json.Unmarshal([]byte(sealed), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.JobLinks == nil || d.JobLinks.BlockedAttemptHash != refusal {
+		t.Fatalf("job links %+v, want blocked_attempt_hash %s", d.JobLinks, refusal)
+	}
+	if saved, err := json.Marshal(d); err != nil || string(saved) != sealed {
+		t.Fatalf("saved %s, %v", saved, err)
+	}
+}

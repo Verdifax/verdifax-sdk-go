@@ -4,7 +4,7 @@ import "encoding/json"
 
 // Round 64 feed records. Each is the entry of a round 64 feed event, read as
 // the server sends it, and marshals as the exact bytes it was decoded from,
-// so a saved record still checks with verdifax-verify v0.38.0. A record says
+// so a saved record still checks with verdifax-verify. A record says
 // what was declared or stated, by whom and when; it never says which model
 // ran or that a choice was right.
 //
